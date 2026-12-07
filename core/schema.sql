@@ -16,20 +16,21 @@ CREATE TABLE catalog_warehouse (
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
--- Общая последовательность номеров документов всех видов.
--- Нужна, чтобы «момент времени» (дата + документ) однозначно упорядочивал
--- документы разных видов с одинаковой датой.
-CREATE SEQUENCE document_id_seq;
-
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
+-- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).
+-- Время в doc_date и внутренний id порядок не определяют.
 CREATE TABLE document (
-    id          bigint PRIMARY KEY DEFAULT nextval('document_id_seq'),
+    id          bigserial PRIMARY KEY,
     doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('receipt', 'issue')),
     number      varchar(20) NOT NULL,
     doc_date    timestamp   NOT NULL,
+    doc_day     date        GENERATED ALWAYS AS (doc_date::date) STORED,
+    day_order   integer     NOT NULL CHECK (day_order > 0),
     warehouse_id bigint     NOT NULL REFERENCES catalog_warehouse(id),
     posted      boolean     NOT NULL DEFAULT false,
-    UNIQUE (doc_type, number)
+    UNIQUE (doc_type, number),
+    -- DEFERRABLE: при перестановке номера временно совпадают внутри транзакции.
+    CONSTRAINT document_day_order_uq UNIQUE (doc_day, day_order) DEFERRABLE INITIALLY IMMEDIATE
 );
 
 -- Табличная часть «Товары» документа.
@@ -47,12 +48,25 @@ CREATE TABLE document_line (
 CREATE TABLE reg_stock_movement (
     recorder_id  bigint    NOT NULL REFERENCES document(id) ON DELETE CASCADE,
     line_no      integer   NOT NULL,
-    period       timestamp NOT NULL,
+    period       date      NOT NULL,  -- день документа
     movement     varchar(7) NOT NULL CHECK (movement IN ('receipt', 'expense')),
     warehouse_id bigint    NOT NULL REFERENCES catalog_warehouse(id),
     product_id   bigint    NOT NULL REFERENCES catalog_product(id),
     quantity     numeric(15,3) NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (recorder_id, line_no)
 );
-CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (warehouse_id, product_id, period, recorder_id);
+CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (warehouse_id, product_id, period);
 CREATE INDEX reg_stock_movement_period ON reg_stock_movement (period);
+
+-- Итоги регистра по месяцам: приход и расход за месяц по паре склад+товар.
+-- Обновляются в той же транзакции, что и движения. Позволяют получить остаток
+-- на любую дату, не суммируя всю историю: итоги прошлых месяцев + движения
+-- текущего месяца до нужного дня.
+CREATE TABLE reg_stock_totals (
+    month        date   NOT NULL,  -- первое число месяца
+    warehouse_id bigint NOT NULL REFERENCES catalog_warehouse(id),
+    product_id   bigint NOT NULL REFERENCES catalog_product(id),
+    receipt      numeric(18,3) NOT NULL DEFAULT 0,
+    expense      numeric(18,3) NOT NULL DEFAULT 0,
+    PRIMARY KEY (warehouse_id, product_id, month)
+);

@@ -6,11 +6,17 @@
 - перепровести — заново сформировать движения (старые удаляются целиком);
 - отменить проведение — удалить движения;
 - изменить проведённый документ — он перепроводится в той же транзакции.
-Любая ошибка (например, нехватка товара) откатывает операцию целиком:
-документ и регистр остаются в прежнем состоянии.
+
+Порядок документов внутри дня — явный номер day_order (1, 2, 3...). Новый документ
+встаёт в конец своего дня; перенос на другой день — в конец нового дня. Номер можно
+поменять вручную функцией move_in_day. Время в дате документа на порядок не влияет.
+
+Любая ошибка (например, нехватка товара) откатывает операцию целиком.
+
+Порядок блокировок (чтобы не было взаимоблокировок): дни -> строка документа -> пары склад+товар.
 """
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import psycopg
@@ -31,10 +37,11 @@ class Line:
 def create_document(conn: psycopg.Connection, doc_type: str, number: str, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False) -> int:
     with conn.transaction():
+        register.lock_days(conn, [doc_date.date()])
         doc_id = conn.execute(
-            "INSERT INTO document (doc_type, number, doc_date, warehouse_id) "
-            "VALUES (%s, %s, %s, %s) RETURNING id",
-            (doc_type, number, doc_date, warehouse_id),
+            "INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (doc_type, number, doc_date, warehouse_id, _next_order(conn, doc_date.date())),
         ).fetchone()["id"]
         _write_lines(conn, doc_id, lines)
         if post:
@@ -44,13 +51,29 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str, doc_da
 
 def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                     warehouse_id: int | None = None, lines: list[Line] | None = None) -> None:
-    """Изменяет документ. Если он проведён — перепроводит."""
+    """Изменяет документ. Если он проведён — перепроводит.
+
+    При переносе на другой день документ встаёт в конец нового дня,
+    а номера в старом дне сдвигаются, чтобы не было пропусков.
+    """
     with conn.transaction():
-        doc = _lock(conn, doc_id)
+        doc = _lock(conn, doc_id, new_date=doc_date)
+        old_day = doc["doc_day"]
+        new_date = doc_date or doc["doc_date"]
+        day_order = doc["day_order"]
+        if new_date.date() != old_day:
+            day_order = _next_order(conn, new_date.date())
         conn.execute(
-            "UPDATE document SET doc_date = %s, warehouse_id = %s WHERE id = %s",
-            (doc_date or doc["doc_date"], warehouse_id or doc["warehouse_id"], doc_id),
+            "UPDATE document SET doc_date = %s, warehouse_id = %s, day_order = %s WHERE id = %s",
+            (new_date, warehouse_id or doc["warehouse_id"], day_order, doc_id),
         )
+        if new_date.date() != old_day:
+            # Сжатие номеров старого дня: относительный порядок не меняется, проверка не нужна.
+            conn.execute(
+                "UPDATE document SET day_order = day_order - 1 "
+                "WHERE doc_day = %s AND day_order > %s",
+                (old_day, doc["day_order"]),
+            )
         if lines is not None:
             conn.execute("DELETE FROM document_line WHERE document_id = %s", (doc_id,))
             _write_lines(conn, doc_id, lines)
@@ -73,6 +96,48 @@ def unpost(conn, doc_id: int) -> None:
         conn.execute("UPDATE document SET posted = false WHERE id = %s", (doc_id,))
 
 
+def move_in_day(conn, doc_id: int, position: int) -> None:
+    """Ставит документ на место `position` (1 — первый) внутри его дня.
+
+    Остальные документы дня сдвигаются. Если из-за нового порядка какой-либо
+    проведённый документ уводит остаток в минус, перестановка отменяется целиком.
+    """
+    with conn.transaction():
+        doc = _lock(conn, doc_id, exclusive_day=True)
+        day = doc["doc_day"]
+        ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM document WHERE doc_day = %s ORDER BY day_order", (day,)).fetchall()]
+        if not 1 <= position <= len(ids):
+            raise DocumentError(f"Позиция {position} вне диапазона 1..{len(ids)} для дня {day:%d.%m.%Y}")
+        ids.remove(doc_id)
+        ids.insert(position - 1, doc_id)
+        conn.execute("SET CONSTRAINTS document_day_order_uq DEFERRED")
+        conn.execute(
+            "UPDATE document d SET day_order = n.ord "
+            "FROM unnest(%s::bigint[]) WITH ORDINALITY AS n(id, ord) WHERE d.id = n.id",
+            (ids,),
+        )
+        conn.execute("SET CONSTRAINTS document_day_order_uq IMMEDIATE")
+
+        # Перепроверяем все пары склад+товар, по которым есть движения в этом дне.
+        dims = conn.execute(
+            "SELECT DISTINCT warehouse_id, product_id FROM reg_stock_movement WHERE period = %s",
+            (day,),
+        ).fetchall()
+        affected = {(r["warehouse_id"], r["product_id"]): day for r in dims}
+        register.lock_dims(conn, affected)
+        register.check_no_negative(conn, affected)
+
+
+def list_day(conn, day: date) -> list[dict]:
+    """Документы дня в порядке номеров."""
+    return conn.execute(
+        "SELECT id, day_order, doc_type, number, doc_date, posted FROM document "
+        "WHERE doc_day = %s ORDER BY day_order",
+        (day,),
+    ).fetchall()
+
+
 def get_document(conn, doc_id: int) -> dict:
     doc = conn.execute("SELECT * FROM document WHERE id = %s", (doc_id,)).fetchone()
     if doc is None:
@@ -85,11 +150,32 @@ def get_document(conn, doc_id: int) -> dict:
     return doc
 
 
-def _lock(conn, doc_id: int) -> dict:
-    doc = conn.execute("SELECT * FROM document WHERE id = %s FOR UPDATE", (doc_id,)).fetchone()
-    if doc is None:
-        raise DocumentError(f"Документ {doc_id} не найден")
-    return doc
+def _next_order(conn, day: date) -> int:
+    return conn.execute(
+        "SELECT coalesce(max(day_order), 0) + 1 AS n FROM document WHERE doc_day = %s", (day,)
+    ).fetchone()["n"]
+
+
+def _lock(conn, doc_id: int, new_date: datetime | None = None, exclusive_day: bool = False) -> dict:
+    """Блокирует день документа (и новый день при переносе), затем сам документ.
+
+    Обычное проведение берёт день в общем режиме: разные документы одного дня
+    проводятся параллельно. Перестановка и перенос на другой день — в исключительном.
+    """
+    while True:
+        row = conn.execute("SELECT doc_day FROM document WHERE id = %s", (doc_id,)).fetchone()
+        if row is None:
+            raise DocumentError(f"Документ {doc_id} не найден")
+        days = {row["doc_day"]}
+        if new_date is not None:
+            days.add(new_date.date())
+        exclusive = exclusive_day or len(days) > 1
+        register.lock_days(conn, days, shared=not exclusive)
+        doc = conn.execute("SELECT * FROM document WHERE id = %s FOR UPDATE", (doc_id,)).fetchone()
+        if doc["doc_day"] == row["doc_day"]:
+            return doc
+        # День изменился, пока ждали блокировку (редкий случай) — блокируем заново.
+        # Взятые блокировки снимутся в конце транзакции; лишние не мешают.
 
 
 def _write_lines(conn, doc_id: int, lines: list[Line]) -> None:
@@ -108,7 +194,7 @@ def _post(conn, doc_id: int) -> None:
     doc = get_document(conn, doc_id)
     kind = register.RECEIPT if doc["doc_type"] == RECEIPT else register.EXPENSE
     movements = [
-        register.Movement(kind, doc["doc_date"], doc["warehouse_id"], ln["product_id"], ln["quantity"])
+        register.Movement(kind, doc["doc_day"], doc["warehouse_id"], ln["product_id"], ln["quantity"])
         for ln in doc["lines"]
     ]
     register.write_movements(conn, doc_id, movements)

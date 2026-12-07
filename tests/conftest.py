@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -40,3 +40,7 @@ def data(conn):
 def d(day: int, hour: int = 12) -> datetime:
     """Дата в декабре 2026 — для краткости в тестах."""
     return datetime(2026, 12, day, hour, 0, 0)
+
+
+def day(n: int) -> date:
+    return date(2026, 12, n)
