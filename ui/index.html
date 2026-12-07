@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Система учёта</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Черновые экраны. Дизайн будет делать отдельный специалист:
+       этот блок можно заменить целиком, он работает только через API (/api/...). -->
+  <nav>
+    <strong>Система учёта</strong>
+    <a href="#/documents">Документы</a>
+    <a href="#/balances">Остатки</a>
+    <a href="#/turnovers">Обороты</a>
+    <a href="#/products">Товары</a>
+    <a href="#/warehouses">Склады</a>
+  </nav>
+  <div id="error" class="error" hidden></div>
+  <main id="app"></main>
+  <script src="app.js"></script>
+</body>
+</html>

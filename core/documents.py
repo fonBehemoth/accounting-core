@@ -34,15 +34,26 @@ class Line:
     quantity: Decimal | int | str
 
 
-def create_document(conn: psycopg.Connection, doc_type: str, number: str, doc_date: datetime,
+DOC_TYPES = {RECEIPT: "Приход товаров", ISSUE: "Расход товаров"}
+
+
+def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False) -> int:
+    """Создаёт документ. Если номер не указан, присваивается следующий по виду документа (000001...)."""
+    if doc_type not in DOC_TYPES:
+        raise DocumentError(f"Неизвестный вид документа: {doc_type}")
     with conn.transaction():
         register.lock_days(conn, [doc_date.date()])
-        doc_id = conn.execute(
-            "INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (doc_type, number, doc_date, warehouse_id, _next_order(conn, doc_date.date())),
-        ).fetchone()["id"]
+        number = (number or "").strip() or _next_number(conn, doc_type)
+        try:
+            with conn.transaction():
+                doc_id = conn.execute(
+                    "INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (doc_type, number, doc_date, warehouse_id, _next_order(conn, doc_date.date())),
+                ).fetchone()["id"]
+        except psycopg.errors.UniqueViolation:
+            raise DocumentError(f"Номер «{number}» уже есть у другого документа этого вида") from None
         _write_lines(conn, doc_id, lines)
         if post:
             _post(conn, doc_id)
@@ -129,6 +140,21 @@ def move_in_day(conn, doc_id: int, position: int) -> None:
         register.check_no_negative(conn, affected)
 
 
+def list_documents(conn, start: date, end: date, doc_type: str | None = None) -> list[dict]:
+    """Документы за дни с start по end включительно, в порядке «день, номер в дне»."""
+    return conn.execute(
+        """
+        SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted,
+               d.warehouse_id, w.name AS warehouse,
+               (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity
+        FROM document d JOIN catalog_warehouse w ON w.id = d.warehouse_id
+        WHERE d.doc_day BETWEEN %s AND %s AND (%s::varchar IS NULL OR d.doc_type = %s)
+        ORDER BY d.doc_day, d.day_order
+        """,
+        (start, end, doc_type, doc_type),
+    ).fetchall()
+
+
 def list_day(conn, day: date) -> list[dict]:
     """Документы дня в порядке номеров."""
     return conn.execute(
@@ -148,6 +174,17 @@ def get_document(conn, doc_id: int) -> dict:
         (doc_id,),
     ).fetchall()
     return doc
+
+
+def _next_number(conn, doc_type: str) -> str:
+    # Блокировка на вид документа: два пользователя не получат один номер.
+    conn.execute("SELECT pg_advisory_xact_lock(2, %s)", (list(DOC_TYPES).index(doc_type),))
+    n = conn.execute(
+        "SELECT coalesce(max(number::bigint), 0) + 1 AS n FROM document "
+        "WHERE doc_type = %s AND number ~ '^[0-9]{1,18}$'",
+        (doc_type,),
+    ).fetchone()["n"]
+    return f"{n:06d}"
 
 
 def _next_order(conn, day: date) -> int:

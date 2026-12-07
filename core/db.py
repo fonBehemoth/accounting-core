@@ -23,3 +23,20 @@ def create_schema(conn: psycopg.Connection) -> None:
         conn.execute("DROP SCHEMA public CASCADE")
         conn.execute("CREATE SCHEMA public")
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+
+
+def schema_exists(conn: psycopg.Connection) -> bool:
+    row = conn.execute("SELECT to_regclass('public.document') IS NOT NULL AS ok").fetchone()
+    return row["ok"]
+
+
+def init_schema(conn: psycopg.Connection) -> bool:
+    """Создаёт таблицы, если базы ещё нет. Существующие данные не трогает.
+
+    Возвращает True, если таблицы были созданы.
+    """
+    if schema_exists(conn):
+        return False
+    with conn.transaction():
+        conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+    return True

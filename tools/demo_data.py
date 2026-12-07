@@ -1,0 +1,37 @@
+"""Демо-данные для показа экранов.
+
+    python -m tools.demo_data
+
+ВНИМАНИЕ: база ACCOUNTING_DSN очищается полностью. Не запускать на рабочей базе.
+"""
+from datetime import datetime
+
+from core import catalogs, db
+from core import documents as docs
+from core.documents import ISSUE, RECEIPT, Line
+
+
+def main():
+    conn = db.connect()
+    db.create_schema(conn)
+    main_wh = catalogs.create_warehouse(conn, "WH-01", "Main warehouse (Keller Logistics)")
+    branch = catalogs.create_warehouse(conn, "WH-02", "Branch warehouse (Dubois Trade)")
+    coffee = catalogs.create_product(conn, "P-001", "Coffee beans 1 kg")
+    tea = catalogs.create_product(conn, "P-002", "Green tea 100 g")
+    sugar = catalogs.create_product(conn, "P-003", "Cane sugar 500 g")
+
+    def doc(kind, day, wh, lines, post=True):
+        return docs.create_document(conn, kind, None, datetime(2026, 12, day, 10, 0), wh,
+                                    [Line(p, q) for p, q in lines], post=post)
+
+    doc(RECEIPT, 1, main_wh, [(coffee, 100), (tea, 50), (sugar, 200)])
+    doc(RECEIPT, 1, branch, [(coffee, 20)])
+    doc(ISSUE, 3, main_wh, [(coffee, 30), (sugar, 20)])
+    doc(ISSUE, 5, main_wh, [(tea, 10)])
+    doc(RECEIPT, 5, main_wh, [(coffee, 15)])
+    doc(ISSUE, 7, branch, [(coffee, 5)], post=False)
+    print("Демо-данные загружены")
+
+
+if __name__ == "__main__":
+    main()

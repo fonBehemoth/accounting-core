@@ -1,0 +1,105 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from api.app import create_app
+from tests.conftest import TEST_DSN
+
+
+@pytest.fixture
+def client(conn):  # conn очищает базу перед тестом
+    with TestClient(create_app(TEST_DSN)) as c:
+        yield c
+
+
+@pytest.fixture
+def ids(client):
+    wh = client.post("/api/warehouses", json={"code": "WH-01", "name": "Main warehouse"}).json()["id"]
+    coffee = client.post("/api/products", json={"code": "P-001", "name": "Coffee beans 1 kg"}).json()["id"]
+    return {"wh": wh, "coffee": coffee}
+
+
+def doc(client, ids, doc_type, day, qty, post=True, number=None):
+    return client.post("/api/documents", json={
+        "doc_type": doc_type, "number": number, "doc_date": f"2026-12-{day:02d}T10:00:00",
+        "warehouse_id": ids["wh"], "lines": [{"product_id": ids["coffee"], "quantity": str(qty)}],
+        "post": post,
+    })
+
+
+def test_catalogs_crud_and_duplicate_code(client):
+    r = client.post("/api/products", json={"code": "P-1", "name": "Tea"})
+    assert r.status_code == 201
+    pid = r.json()["id"]
+    assert client.put(f"/api/products/{pid}", json={"code": "P-1", "name": "Green tea"}).status_code == 200
+    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea"}]
+    dup = client.post("/api/products", json={"code": "P-1", "name": "Other"})
+    assert dup.status_code == 400 and "уже занят" in dup.json()["message"]
+    assert client.post("/api/warehouses", json={"code": "", "name": "X"}).status_code == 400
+
+
+def test_document_lifecycle_and_auto_number(client, ids):
+    r = doc(client, ids, "receipt", 1, 10)
+    assert r.status_code == 201
+    d = r.json()
+    assert d["number"] == "000001" and d["posted"] and d["day_order"] == 1
+    assert d["lines"][0]["product"] == "Coffee beans 1 kg"
+    assert doc(client, ids, "receipt", 1, 1).json()["number"] == "000002"
+    assert doc(client, ids, "issue", 2, 1).json()["number"] == "000001"
+
+    assert client.post(f"/api/documents/{d['id']}/unpost").json()["posted"] is False
+    assert client.post(f"/api/documents/{d['id']}/post").json()["posted"] is True
+    upd = client.put(f"/api/documents/{d['id']}", json={
+        "lines": [{"product_id": ids["coffee"], "quantity": "12.5"}]})
+    assert upd.json()["lines"][0]["quantity"] == "12.500"
+
+
+def test_negative_balance_returns_409_with_details(client, ids):
+    doc(client, ids, "receipt", 1, 10)
+    doc(client, ids, "issue", 20, 8, number="I-2")
+    r = doc(client, ids, "issue", 10, 3)
+    assert r.status_code == 409
+    body = r.json()
+    assert body["error"] == "negative_balance"
+    assert body["shortages"][0]["number"] == "I-2"
+    assert body["shortages"][0]["balance"] == "-1.000"
+    assert "Расход I-2" in body["message"]
+
+
+def test_balances_turnovers_and_day_list(client, ids):
+    doc(client, ids, "receipt", 1, 10)
+    doc(client, ids, "issue", 5, 3)
+    end = client.get("/api/stock/balances", params={"on": "2026-12-05"}).json()
+    start = client.get("/api/stock/balances", params={"on": "2026-12-05", "boundary": "start"}).json()
+    assert end[0]["balance"] == "7.000" and end[0]["warehouse"] == "Main warehouse"
+    assert start[0]["balance"] == "10.000"
+    t = client.get("/api/stock/turnovers", params={"start": "2026-12-02", "end": "2026-12-31"}).json()
+    assert (t[0]["opening"], t[0]["receipt"], t[0]["expense"], t[0]["closing"]) == \
+        ("10.000", "0", "3.000", "7.000")
+    lst = client.get("/api/documents", params={"start": "2026-12-01", "end": "2026-12-31"}).json()
+    assert [x["doc_type"] for x in lst] == ["receipt", "issue"]
+
+
+def test_move_in_day(client, ids):
+    i = doc(client, ids, "issue", 5, 3, post=False).json()
+    doc(client, ids, "receipt", 5, 3)
+    assert client.post(f"/api/documents/{i['id']}/post").status_code == 409
+    assert client.post(f"/api/documents/{i['id']}/move", json={"position": 2}).json()["day_order"] == 2
+    assert client.post(f"/api/documents/{i['id']}/post").status_code == 200
+
+
+def test_not_found_and_validation(client, ids):
+    assert client.get("/api/documents/999").status_code == 404
+    bad = client.post("/api/documents", json={
+        "doc_type": "receipt", "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
+        "lines": [{"product_id": ids["coffee"], "quantity": "0"}]})
+    assert bad.status_code == 422
+    empty = client.post("/api/documents", json={
+        "doc_type": "receipt", "doc_date": "2026-12-01", "warehouse_id": ids["wh"], "lines": []})
+    assert empty.status_code == 400
+
+
+def test_unknown_warehouse_is_400(client, ids):
+    r = client.post("/api/documents", json={
+        "doc_type": "receipt", "doc_date": "2026-12-01", "warehouse_id": 999,
+        "lines": [{"product_id": ids["coffee"], "quantity": "1"}]})
+    assert r.status_code == 400 and "несуществующий" in r.json()["message"]

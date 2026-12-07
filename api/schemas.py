@@ -1,0 +1,90 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class CatalogItemIn(BaseModel):
+    code: str
+    name: str
+
+
+class CatalogItem(CatalogItemIn):
+    id: int
+
+
+class LineIn(BaseModel):
+    product_id: int
+    quantity: Decimal = Field(gt=0, max_digits=15, decimal_places=3)
+
+
+class DocumentIn(BaseModel):
+    doc_type: Literal["receipt", "issue"]
+    number: str | None = None  # пусто — присвоить автоматически
+    doc_date: datetime
+    warehouse_id: int
+    lines: list[LineIn]
+    post: bool = False
+
+
+class DocumentUpdate(BaseModel):
+    doc_date: datetime | None = None
+    warehouse_id: int | None = None
+    lines: list[LineIn] | None = None
+
+
+class Line(BaseModel):
+    line_no: int
+    product_id: int
+    product: str
+    quantity: Decimal
+
+
+class Document(BaseModel):
+    id: int
+    doc_type: str
+    number: str
+    doc_date: datetime
+    doc_day: date
+    day_order: int
+    warehouse_id: int
+    warehouse: str
+    posted: bool
+    lines: list[Line]
+
+
+class DocumentListItem(BaseModel):
+    id: int
+    doc_type: str
+    number: str
+    doc_date: datetime
+    doc_day: date
+    day_order: int
+    warehouse_id: int
+    warehouse: str
+    posted: bool
+    quantity: Decimal | None
+
+
+class MoveIn(BaseModel):
+    position: int = Field(ge=1)
+
+
+class BalanceRow(BaseModel):
+    warehouse_id: int
+    warehouse: str
+    product_id: int
+    product: str
+    balance: Decimal
+
+
+class TurnoverRow(BaseModel):
+    warehouse_id: int
+    warehouse: str
+    product_id: int
+    product: str
+    opening: Decimal
+    receipt: Decimal
+    expense: Decimal
+    closing: Decimal

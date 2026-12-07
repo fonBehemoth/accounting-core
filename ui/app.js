@@ -1,0 +1,270 @@
+// Черновые экраны. Работают только через API (/api/...), учётной логики здесь нет.
+"use strict";
+
+const TYPES = { receipt: "Приход товаров", issue: "Расход товаров" };
+const app = document.getElementById("app");
+const errorBox = document.getElementById("error");
+
+// ---------- Общие функции ----------
+
+async function api(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = res.status === 204 ? null : await res.json();
+  if (!res.ok) {
+    let msg = data && data.message;
+    if (!msg && data && Array.isArray(data.detail)) {
+      msg = "Проверьте поля: " + data.detail.map(d => d.loc.slice(1).join(".")).join(", ");
+    }
+    throw new Error(msg || `Ошибка ${res.status}`);
+  }
+  return data;
+}
+
+function showError(e) { errorBox.textContent = e ? e.message || String(e) : ""; errorBox.hidden = !e; }
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) el.append(c instanceof Node ? c : document.createTextNode(c ?? ""));
+  return el;
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const monthStart = () => today().slice(0, 8) + "01";
+const fmtDate = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4);
+const fmtQty = q => Number(q).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
+const field = (label, input) => h("label", {}, label, input);
+
+async function guarded(fn) {
+  showError(null);
+  try { await fn(); } catch (e) { showError(e); }
+}
+
+// ---------- Справочники ----------
+
+function catalogScreen(kind, title) {
+  return async () => {
+    const items = await api("GET", `/api/${kind}`);
+    const code = h("input", { placeholder: "Код" });
+    const name = h("input", { placeholder: "Наименование", size: 40 });
+    const add = () => guarded(async () => {
+      await api("POST", `/api/${kind}`, { code: code.value, name: name.value });
+      route();
+    });
+    const rows = items.map(it => {
+      const c = h("input", { value: it.code });
+      const n = h("input", { value: it.name, size: 40 });
+      const save = () => guarded(async () => {
+        await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value });
+        route();
+      });
+      return h("tr", {}, h("td", {}, c), h("td", {}, n), h("td", {}, h("button", { onclick: save }, "Сохранить")));
+    });
+    app.replaceChildren(
+      h("h1", {}, title),
+      h("div", { class: "toolbar" }, code, name, h("button", { class: "primary", onclick: add }, "Добавить")),
+      h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"), h("th", {}, "")), rows),
+    );
+  };
+}
+
+// ---------- Список документов ----------
+
+async function documentsScreen(params) {
+  const start = h("input", { type: "date", value: params.get("start") || monthStart() });
+  const end = h("input", { type: "date", value: params.get("end") || today() });
+  const type = h("select", {}, h("option", { value: "" }, "Все"),
+    Object.entries(TYPES).map(([k, v]) => h("option", { value: k, selected: params.get("type") === k }, v)));
+  const reload = () => { location.hash = `#/documents?start=${start.value}&end=${end.value}&type=${type.value}`; };
+
+  const q = new URLSearchParams({ start: start.value, end: end.value });
+  if (type.value) q.set("doc_type", type.value);
+  const docs = await api("GET", `/api/documents?${q}`);
+
+  // Для перестановки в дне нужно знать, сколько документов в дне (с учётом всех видов).
+  const dayCount = {};
+  if (!type.value) docs.forEach(d => { dayCount[d.doc_day] = (dayCount[d.doc_day] || 0) + 1; });
+
+  const action = (fn) => () => guarded(async () => { await fn(); route(); });
+  const rows = [];
+  let lastDay = null;
+  for (const d of docs) {
+    if (d.doc_day !== lastDay) {
+      rows.push(h("tr", { class: "day" }, h("td", { colspan: 8 }, fmtDate(d.doc_day))));
+      lastDay = d.doc_day;
+    }
+    const moveBtns = type.value ? [] : [
+      h("button", { title: "Выше в дне", disabled: d.day_order === 1,
+        onclick: action(() => api("POST", `/api/documents/${d.id}/move`, { position: d.day_order - 1 })) }, "↑"),
+      h("button", { title: "Ниже в дне", disabled: d.day_order === dayCount[d.doc_day],
+        onclick: action(() => api("POST", `/api/documents/${d.id}/move`, { position: d.day_order + 1 })) }, "↓"),
+    ];
+    rows.push(h("tr", { class: d.posted ? "" : "draft" },
+      h("td", { class: "num" }, d.day_order),
+      h("td", {}, h("a", { href: `#/document/${d.id}` }, `${TYPES[d.doc_type]} ${d.number}`)),
+      h("td", {}, d.doc_date.slice(11, 16)),
+      h("td", {}, d.warehouse),
+      h("td", { class: "num" }, fmtQty(d.quantity)),
+      h("td", {}, h("span", { class: d.posted ? "badge" : "badge draft" }, d.posted ? "проведён" : "не проведён")),
+      h("td", {}, d.posted
+        ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/unpost`)) }, "Отменить проведение")
+        : h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/post`)) }, "Провести")),
+      h("td", {}, moveBtns),
+    ));
+  }
+
+  app.replaceChildren(
+    h("h1", {}, "Документы"),
+    h("div", { class: "toolbar" },
+      field("С", start), field("По", end), field("Вид", type),
+      h("button", { onclick: reload }, "Показать"),
+      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/receipt" }, "+ Приход"),
+      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/issue" }, "+ Расход"),
+    ),
+    type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
+    h("table", {},
+      h("tr", {}, h("th", { class: "num" }, "№ в дне"), h("th", {}, "Документ"), h("th", {}, "Время"),
+        h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 8, class: "muted" }, "Документов нет")),
+    ),
+  );
+}
+
+// ---------- Форма документа ----------
+
+async function documentScreen(id, newType) {
+  const [products, warehouses] = await Promise.all([api("GET", "/api/products"), api("GET", "/api/warehouses")]);
+  const doc = id ? await api("GET", `/api/documents/${id}`) : {
+    doc_type: newType, number: "", doc_date: today() + "T" + new Date().toTimeString().slice(0, 5),
+    warehouse_id: warehouses[0] && warehouses[0].id, posted: false, lines: [],
+  };
+
+  const number = h("input", { value: doc.number, placeholder: "автоматически", disabled: !!id });
+  const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
+  const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
+  const linesBody = h("tbody");
+
+  const addLine = (ln = {}) => {
+    const prod = h("select", {}, h("option", { value: "" }, "— товар —"),
+      products.map(p => h("option", { value: p.id, selected: p.id === ln.product_id }, `${p.name} (${p.code})`)));
+    const qty = h("input", { type: "number", step: "0.001", min: "0", value: ln.quantity ? Number(ln.quantity) : "" });
+    const tr = h("tr", {}, h("td", { class: "num" }), h("td", {}, prod), h("td", {}, qty),
+      h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); } }, "Удалить")));
+    tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value });
+    linesBody.append(tr);
+    renumber();
+  };
+  const renumber = () => [...linesBody.children].forEach((tr, i) => { tr.firstChild.textContent = i + 1; });
+  doc.lines.forEach(addLine);
+  if (!doc.lines.length) addLine();
+
+  const collect = () => {
+    const lines = [...linesBody.children].map(tr => tr.read());
+    if (lines.some(l => !l.product_id || !(Number(l.quantity) > 0))) {
+      throw new Error("В каждой строке выберите товар и укажите количество больше нуля");
+    }
+    return { doc_date: date.value, warehouse_id: Number(wh.value), lines };
+  };
+
+  const save = (andPost) => guarded(async () => {
+    const body = collect();
+    let saved;
+    if (id) {
+      saved = await api("PUT", `/api/documents/${id}`, body); // проведённый перепроводится сам
+      if (andPost && !saved.posted) saved = await api("POST", `/api/documents/${id}/post`);
+    } else {
+      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, number: number.value || null, post: andPost });
+    }
+    location.hash = `#/document/${saved.id}`;
+    if (id) route();
+  });
+  const unpost = () => guarded(async () => { await api("POST", `/api/documents/${id}/unpost`); route(); });
+
+  app.replaceChildren(
+    h("h1", {}, `${TYPES[doc.doc_type]} ${doc.number || "(новый)"} `,
+      id ? h("span", { class: doc.posted ? "badge" : "badge draft" }, doc.posted ? "проведён" : "не проведён") : ""),
+    id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
+    h("div", { class: "toolbar" }, field("Номер", number), field("Дата", date), field("Склад", wh)),
+    h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
+      h("th", {}, "Количество"), h("th", {}, ""))), linesBody),
+    h("div", { class: "toolbar" },
+      h("button", { onclick: () => addLine() }, "+ Строка"),
+      h("span", { style: "flex:1" }),
+      doc.posted
+        ? [h("button", { class: "primary", onclick: () => save(false) }, "Записать (перепровести)"),
+           h("button", { onclick: unpost }, "Отменить проведение")]
+        : [h("button", { onclick: () => save(false) }, "Записать"),
+           h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
+      h("button", { onclick: () => history.back() }, "Назад"),
+    ),
+    !warehouses.length || !products.length
+      ? h("p", { class: "muted" }, "Сначала заполните справочники «Склады» и «Товары».") : "",
+  );
+}
+
+// ---------- Остатки и обороты ----------
+
+async function balancesScreen(params) {
+  const on = h("input", { type: "date", value: params.get("on") || today() });
+  const boundary = h("select", {},
+    h("option", { value: "end", selected: params.get("boundary") !== "start" }, "на конец дня"),
+    h("option", { value: "start", selected: params.get("boundary") === "start" }, "на начало дня"));
+  const rows = await api("GET", `/api/stock/balances?on=${on.value}&boundary=${boundary.value}`);
+  const reload = () => { location.hash = `#/balances?on=${on.value}&boundary=${boundary.value}`; };
+  app.replaceChildren(
+    h("h1", {}, "Остатки товаров"),
+    h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), h("button", { onclick: reload }, "Показать")),
+    h("table", {}, h("tr", {}, h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток")),
+      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.warehouse), h("td", {}, r.product), h("td", { class: "num" }, fmtQty(r.balance))))
+        : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Остатков нет"))),
+  );
+}
+
+async function turnoversScreen(params) {
+  const start = h("input", { type: "date", value: params.get("start") || monthStart() });
+  const end = h("input", { type: "date", value: params.get("end") || today() });
+  const rows = await api("GET", `/api/stock/turnovers?start=${start.value}&end=${end.value}`);
+  const reload = () => { location.hash = `#/turnovers?start=${start.value}&end=${end.value}`; };
+  const n = v => h("td", { class: "num" }, fmtQty(v));
+  app.replaceChildren(
+    h("h1", {}, "Остатки и обороты"),
+    h("div", { class: "toolbar" }, field("С", start), field("По", end), h("button", { onclick: reload }, "Показать")),
+    h("table", {},
+      h("tr", {}, h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Нач. остаток"),
+        h("th", { class: "num" }, "Приход"), h("th", { class: "num" }, "Расход"), h("th", { class: "num" }, "Кон. остаток")),
+      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.warehouse), h("td", {}, r.product),
+        n(r.opening), n(r.receipt), n(r.expense), n(r.closing)))
+        : h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Движений нет"))),
+  );
+}
+
+// ---------- Маршруты ----------
+
+async function route() {
+  const [path, query] = (location.hash.slice(1) || "/documents").split("?");
+  const params = new URLSearchParams(query || "");
+  const parts = path.split("/").filter(Boolean);
+  document.querySelectorAll("nav a").forEach(a =>
+    a.classList.toggle("active", a.getAttribute("href").slice(2) === parts[0] ||
+      (parts[0] === "document" && a.getAttribute("href") === "#/documents")));
+  showError(null);
+  try {
+    if (parts[0] === "products") await catalogScreen("products", "Товары")();
+    else if (parts[0] === "warehouses") await catalogScreen("warehouses", "Склады")();
+    else if (parts[0] === "balances") await balancesScreen(params);
+    else if (parts[0] === "turnovers") await turnoversScreen(params);
+    else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
+    else if (parts[0] === "document") await documentScreen(Number(parts[1]));
+    else await documentsScreen(params);
+  } catch (e) { showError(e); }
+}
+
+window.addEventListener("hashchange", route);
+route();

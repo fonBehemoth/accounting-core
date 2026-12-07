@@ -2,6 +2,12 @@ class AccountingError(Exception):
     """Базовая ошибка ядра."""
 
 
+def _qty(value) -> str:
+    """Количество без лишних нулей: 10.000 -> 10, 2.500 -> 2.5."""
+    text = f"{value:f}"
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
 class NegativeBalanceError(AccountingError):
     """Проведение или отмена проведения увела бы остаток в минус."""
 
@@ -11,12 +17,12 @@ class NegativeBalanceError(AccountingError):
         self.shortages = shortages
         names = {"receipt": "Приход", "issue": "Расход"}
         lines = [
-            f"склад «{s['warehouse']}», товар «{s['product']}»: после документа "
+            f"Склад «{s['warehouse']}», товар «{s['product']}»: после документа "
             f"«{names.get(s['doc_type'], s['doc_type'])} {s['number']}» "
-            f"от {s['period']:%d.%m.%Y} (№ {s['day_order']} в дне) остаток стал бы {s['balance']}"
+            f"от {s['period']:%d.%m.%Y} (№ {s['day_order']} в дне) остаток стал бы {_qty(s['balance'])}."
             for s in shortages
         ]
-        super().__init__("Недостаточно товара. " + "; ".join(lines))
+        super().__init__("Недостаточно товара.\n" + "\n".join(lines))
 
 
 class DocumentError(AccountingError):
