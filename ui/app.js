@@ -259,37 +259,50 @@ async function documentScreen(id, newType) {
 
 // ---------- Остатки и обороты ----------
 
+async function orgFilter(params) {
+  const organizations = await api("GET", "/api/organizations");
+  return h("select", {}, h("option", { value: "" }, "Все организации"),
+    organizations.map(o => h("option", { value: o.id, selected: params.get("org") === String(o.id) }, o.name)));
+}
+
 async function balancesScreen(params) {
   const on = h("input", { type: "date", value: params.get("on") || today() });
   const boundary = h("select", {},
     h("option", { value: "end", selected: params.get("boundary") !== "start" }, "на конец дня"),
     h("option", { value: "start", selected: params.get("boundary") === "start" }, "на начало дня"));
-  const rows = await api("GET", `/api/stock/balances?on=${on.value}&boundary=${boundary.value}`);
-  const reload = () => { location.hash = `#/balances?on=${on.value}&boundary=${boundary.value}`; };
+  const org = await orgFilter(params);
+  const rows = await api("GET", `/api/stock/balances?on=${on.value}&boundary=${boundary.value}` +
+    (org.value ? `&organization_id=${org.value}` : ""));
+  const reload = () => { location.hash = `#/balances?on=${on.value}&boundary=${boundary.value}&org=${org.value}`; };
   app.replaceChildren(
     h("h1", {}, "Остатки товаров"),
-    h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), h("button", { onclick: reload }, "Показать")),
-    h("table", {}, h("tr", {}, h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток")),
-      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.warehouse), h("td", {}, r.product), h("td", { class: "num" }, fmtQty(r.balance))))
-        : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Остатков нет"))),
+    h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), field("Организация", org),
+      h("button", { onclick: reload }, "Показать")),
+    h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток")),
+      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
+        h("td", { class: "num" }, fmtQty(r.balance))))
+        : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Остатков нет"))),
   );
 }
 
 async function turnoversScreen(params) {
   const start = h("input", { type: "date", value: params.get("start") || monthStart() });
   const end = h("input", { type: "date", value: params.get("end") || today() });
-  const rows = await api("GET", `/api/stock/turnovers?start=${start.value}&end=${end.value}`);
-  const reload = () => { location.hash = `#/turnovers?start=${start.value}&end=${end.value}`; };
+  const org = await orgFilter(params);
+  const rows = await api("GET", `/api/stock/turnovers?start=${start.value}&end=${end.value}` +
+    (org.value ? `&organization_id=${org.value}` : ""));
+  const reload = () => { location.hash = `#/turnovers?start=${start.value}&end=${end.value}&org=${org.value}`; };
   const n = v => h("td", { class: "num" }, fmtQty(v));
   app.replaceChildren(
     h("h1", {}, "Остатки и обороты"),
-    h("div", { class: "toolbar" }, field("С", start), field("По", end), h("button", { onclick: reload }, "Показать")),
+    h("div", { class: "toolbar" }, field("С", start), field("По", end), field("Организация", org),
+      h("button", { onclick: reload }, "Показать")),
     h("table", {},
-      h("tr", {}, h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Нач. остаток"),
+      h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Нач. остаток"),
         h("th", { class: "num" }, "Приход"), h("th", { class: "num" }, "Расход"), h("th", { class: "num" }, "Кон. остаток")),
-      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.warehouse), h("td", {}, r.product),
+      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
         n(r.opening), n(r.receipt), n(r.expense), n(r.closing)))
-        : h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Движений нет"))),
+        : h("tr", {}, h("td", { colspan: 7, class: "muted" }, "Движений нет"))),
   );
 }
 

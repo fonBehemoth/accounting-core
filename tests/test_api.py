@@ -73,6 +73,9 @@ def test_balances_turnovers_and_day_list(client, ids):
     end = client.get("/api/stock/balances", params={"on": "2026-12-05"}).json()
     start = client.get("/api/stock/balances", params={"on": "2026-12-05", "boundary": "start"}).json()
     assert end[0]["balance"] == "7.000" and end[0]["warehouse"] == "Main warehouse"
+    assert end[0]["organization"] == "Keller Logistics"
+    other = client.post("/api/organizations", json={"name": "Dubois Trade"}).json()["id"]
+    assert client.get("/api/stock/balances", params={"organization_id": other}).json() == []
     assert start[0]["balance"] == "10.000"
     t = client.get("/api/stock/turnovers", params={"start": "2026-12-02", "end": "2026-12-31"}).json()
     assert (t[0]["opening"], t[0]["receipt"], t[0]["expense"], t[0]["closing"]) == \

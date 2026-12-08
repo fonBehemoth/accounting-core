@@ -1,7 +1,8 @@
 """Регистр накопления «Остатки товаров» (вид регистра — остатки).
 
-Измерения: склад, товар. Ресурс: количество.
-Движение «приход» увеличивает остаток, «расход» уменьшает.
+Измерения: организация, склад, товар. Ресурс: количество.
+Движение «приход» увеличивает остаток, «расход» уменьшает. Остатки разных организаций
+ведутся раздельно, даже на общем складе.
 
 Порядок событий: день документа, затем порядковый номер документа в этом дне
 (day_order в таблице document; меняется пользователем вручную).
@@ -10,7 +11,10 @@
 - reg_stock_movement — движения, по строке на строку документа;
 - reg_stock_totals   — итоги по месяцам (приход и расход), ведутся вместе с движениями.
 Остаток на дату = итоги полных месяцев до этой даты + движения внутри месяца.
+
+Ключ измерений в этом модуле — кортеж (organization_id, warehouse_id, product_id).
 """
+import hashlib
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -25,37 +29,55 @@ EXPENSE = "expense"
 END_OF_DAY = "end"      # остаток на конец дня: с движениями этого дня
 START_OF_DAY = "start"  # остаток на начало дня: без движений этого дня
 
-# Пространства advisory-блокировок PostgreSQL (первое число пары ключей).
+# Пространство advisory-блокировок дней (первое число пары ключей).
 _LOCK_DAY = 1
+
+Key = tuple[int, int, int]  # (organization_id, warehouse_id, product_id)
 
 
 @dataclass(frozen=True)
 class Movement:
     movement: str  # RECEIPT или EXPENSE
     period: date
+    organization_id: int
     warehouse_id: int
     product_id: int
     quantity: Decimal
+
+    @property
+    def key(self) -> Key:
+        return (self.organization_id, self.warehouse_id, self.product_id)
+
+
+def _arrays(keys) -> tuple[list, list, list]:
+    keys = list(keys)
+    return [k[0] for k in keys], [k[1] for k in keys], [k[2] for k in keys]
 
 
 # --- Блокировки -----------------------------------------------------------------
 
 def lock_days(conn, days, shared: bool = False) -> None:
-    """Блокирует дни (порядок документов внутри дня). Всегда раньше блокировок пар."""
+    """Блокирует дни (порядок документов внутри дня). Всегда раньше блокировок измерений."""
     fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
     for day in sorted(set(days)):
         conn.execute(f"SELECT {fn}(%s, %s)", (_LOCK_DAY, day.toordinal()))
 
 
 def lock_dims(conn, keys) -> None:
-    """Блокирует пары (склад, товар) в фиксированном порядке.
+    """Блокирует сочетания (организация, склад, товар) в фиксированном порядке.
 
-    Проведения по одним и тем же складу и товару идут строго по очереди,
-    поэтому два пользователя не спишут один и тот же остаток.
-    Для пар используется одночисловой ключ — он не пересекается с ключами дней.
+    Проведения по одному сочетанию идут строго по очереди, поэтому два пользователя
+    не спишут один и тот же остаток. Ключ — одно 64-битное число (хеш); он не пересекается
+    с ключами дней и нумерации, у которых два числа. Совпадение хешей лишь заставит подождать.
     """
-    for wh, pr in sorted(set(keys)):
-        conn.execute("SELECT pg_advisory_xact_lock(%s)", (wh * 4_000_000_000 + pr,))
+    hashes = sorted({_dim_hash(k) for k in keys})
+    for h in hashes:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (h,))
+
+
+def _dim_hash(key: Key) -> int:
+    digest = hashlib.blake2b(f"stock:{key[0]}:{key[1]}:{key[2]}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=True)
 
 
 # --- Запись движений ----------------------------------------------------------------
@@ -67,17 +89,16 @@ def write_movements(conn: psycopg.Connection, recorder_id: int, movements: list[
     При уходе остатка в минус бросает NegativeBalanceError; вызывающий код откатывает транзакцию.
     """
     old = conn.execute(
-        "SELECT warehouse_id, product_id, min(period) AS period "
-        "FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2",
+        "SELECT organization_id, warehouse_id, product_id, min(period) AS period "
+        "FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2, 3",
         (recorder_id,),
     ).fetchall()
 
-    affected: dict[tuple[int, int], date] = {}
+    affected: dict[Key, date] = {}
     for r in old:
-        affected[(r["warehouse_id"], r["product_id"])] = r["period"]
+        affected[(r["organization_id"], r["warehouse_id"], r["product_id"])] = r["period"]
     for m in movements:
-        key = (m.warehouse_id, m.product_id)
-        affected[key] = min(affected.get(key, m.period), m.period)
+        affected[m.key] = min(affected.get(m.key, m.period), m.period)
 
     lock_dims(conn, affected)
 
@@ -86,11 +107,12 @@ def write_movements(conn: psycopg.Connection, recorder_id: int, movements: list[
         """
         UPDATE reg_stock_totals t
         SET receipt = t.receipt - o.receipt, expense = t.expense - o.expense
-        FROM (SELECT date_trunc('month', period)::date AS month, warehouse_id, product_id,
+        FROM (SELECT date_trunc('month', period)::date AS month, organization_id, warehouse_id, product_id,
                      coalesce(sum(quantity) FILTER (WHERE movement = 'receipt'), 0) AS receipt,
                      coalesce(sum(quantity) FILTER (WHERE movement = 'expense'), 0) AS expense
-              FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2, 3) o
-        WHERE t.month = o.month AND t.warehouse_id = o.warehouse_id AND t.product_id = o.product_id
+              FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2, 3, 4) o
+        WHERE t.month = o.month AND t.organization_id = o.organization_id
+          AND t.warehouse_id = o.warehouse_id AND t.product_id = o.product_id
         """,
         (recorder_id,),
     )
@@ -100,22 +122,23 @@ def write_movements(conn: psycopg.Connection, recorder_id: int, movements: list[
     if movements:
         with conn.cursor() as cur:
             cur.executemany(
-                "INSERT INTO reg_stock_movement "
-                "(recorder_id, line_no, period, movement, warehouse_id, product_id, quantity) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                "INSERT INTO reg_stock_movement (recorder_id, line_no, period, movement, "
+                "organization_id, warehouse_id, product_id, quantity) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
                 [
-                    (recorder_id, i, m.period, m.movement, m.warehouse_id, m.product_id, m.quantity)
+                    (recorder_id, i, m.period, m.movement, m.organization_id, m.warehouse_id,
+                     m.product_id, m.quantity)
                     for i, m in enumerate(movements, start=1)
                 ],
             )
         conn.execute(
             """
-            INSERT INTO reg_stock_totals (month, warehouse_id, product_id, receipt, expense)
-            SELECT date_trunc('month', period)::date, warehouse_id, product_id,
+            INSERT INTO reg_stock_totals (month, organization_id, warehouse_id, product_id, receipt, expense)
+            SELECT date_trunc('month', period)::date, organization_id, warehouse_id, product_id,
                    coalesce(sum(quantity) FILTER (WHERE movement = 'receipt'), 0),
                    coalesce(sum(quantity) FILTER (WHERE movement = 'expense'), 0)
-            FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2, 3
-            ON CONFLICT (warehouse_id, product_id, month) DO UPDATE
+            FROM reg_stock_movement WHERE recorder_id = %s GROUP BY 1, 2, 3, 4
+            ON CONFLICT (organization_id, warehouse_id, product_id, month) DO UPDATE
             SET receipt = reg_stock_totals.receipt + excluded.receipt,
                 expense = reg_stock_totals.expense + excluded.expense
             """,
@@ -123,69 +146,75 @@ def write_movements(conn: psycopg.Connection, recorder_id: int, movements: list[
         )
     conn.execute(
         "DELETE FROM reg_stock_totals WHERE receipt = 0 AND expense = 0 "
-        "AND (warehouse_id, product_id) IN (SELECT * FROM unnest(%s::bigint[], %s::bigint[]))",
-        ([k[0] for k in affected], [k[1] for k in affected]),
+        "AND (organization_id, warehouse_id, product_id) IN "
+        "(SELECT * FROM unnest(%s::bigint[], %s::bigint[], %s::bigint[]))",
+        _arrays(affected),
     )
 
     check_no_negative(conn, affected)
 
 
-def check_no_negative(conn, affected: dict[tuple[int, int], date]) -> None:
+def check_no_negative(conn, affected: dict[Key, date]) -> None:
     """Проверяет, что остаток не уходит в минус ни после одного документа, начиная с дня `since`.
 
-    Для каждой пары (склад, товар): остаток на начало дня `since` берётся из итогов
-    по месяцам и движений текущего месяца, затем идём по документам с этого дня
+    Для каждого сочетания (организация, склад, товар): остаток на начало дня `since` берётся
+    из итогов по месяцам и движений текущего месяца, затем идём по документам с этого дня
     в порядке «день, номер в дне». Читаются только движения с дня `since`,
     поэтому проведение текущим днём проверяется быстро при любой длине истории.
-    Вызывающий код должен заранее заблокировать пары через lock_dims.
+    Вызывающий код должен заранее заблокировать сочетания через lock_dims.
     """
     if not affected:
         return
     keys = list(affected)
+    orgs, whs, prs = _arrays(keys)
     rows = conn.execute(
         """
-        WITH dims(warehouse_id, product_id, since) AS (
-            SELECT * FROM unnest(%s::bigint[], %s::bigint[], %s::date[])
+        WITH dims(organization_id, warehouse_id, product_id, since) AS (
+            SELECT * FROM unnest(%s::bigint[], %s::bigint[], %s::bigint[], %s::date[])
         ),
-        opening AS MATERIALIZED (  -- считать один раз на пару, а не на каждую строку
-            SELECT d.warehouse_id, d.product_id, d.since,
+        opening AS MATERIALIZED (  -- считать один раз на сочетание, а не на каждую строку
+            SELECT d.organization_id, d.warehouse_id, d.product_id, d.since,
                    coalesce((SELECT sum(t.receipt - t.expense) FROM reg_stock_totals t
-                             WHERE t.warehouse_id = d.warehouse_id AND t.product_id = d.product_id
+                             WHERE t.organization_id = d.organization_id
+                               AND t.warehouse_id = d.warehouse_id AND t.product_id = d.product_id
                                AND t.month < date_trunc('month', d.since)::date), 0)
                  + coalesce((SELECT sum(CASE m.movement WHEN 'receipt' THEN m.quantity
                                                         ELSE -m.quantity END)
                              FROM reg_stock_movement m
-                             WHERE m.warehouse_id = d.warehouse_id AND m.product_id = d.product_id
+                             WHERE m.organization_id = d.organization_id
+                               AND m.warehouse_id = d.warehouse_id AND m.product_id = d.product_id
                                AND m.period >= date_trunc('month', d.since)::date
                                AND m.period < d.since), 0) AS balance
             FROM dims d
         ),
         per_doc AS (
-            SELECT m.warehouse_id, m.product_id, m.period, doc.day_order, m.recorder_id,
+            SELECT m.organization_id, m.warehouse_id, m.product_id, m.period, doc.day_order, m.recorder_id,
                    sum(CASE m.movement WHEN 'receipt' THEN m.quantity ELSE -m.quantity END) AS delta
             FROM dims d
-            JOIN reg_stock_movement m ON m.warehouse_id = d.warehouse_id
+            JOIN reg_stock_movement m ON m.organization_id = d.organization_id
+                 AND m.warehouse_id = d.warehouse_id
                  AND m.product_id = d.product_id AND m.period >= d.since
             JOIN document doc ON doc.id = m.recorder_id
-            GROUP BY 1, 2, 3, 4, 5
+            GROUP BY 1, 2, 3, 4, 5, 6
         ),
         running AS (
             SELECT p.*, o.balance + sum(p.delta) OVER (
-                       PARTITION BY p.warehouse_id, p.product_id
+                       PARTITION BY p.organization_id, p.warehouse_id, p.product_id
                        ORDER BY p.period, p.day_order) AS balance
-            FROM per_doc p JOIN opening o USING (warehouse_id, product_id)
+            FROM per_doc p JOIN opening o USING (organization_id, warehouse_id, product_id)
         )
-        SELECT DISTINCT ON (r.warehouse_id, r.product_id)
-               w.name AS warehouse, pr.name AS product, r.period, r.balance,
+        SELECT DISTINCT ON (r.organization_id, r.warehouse_id, r.product_id)
+               og.name AS organization, w.name AS warehouse, pr.name AS product, r.period, r.balance,
                doc.doc_type, doc.number, doc.day_order
         FROM running r
         JOIN document doc ON doc.id = r.recorder_id
+        JOIN catalog_organization og ON og.id = r.organization_id
         JOIN catalog_warehouse w ON w.id = r.warehouse_id
         JOIN catalog_product pr ON pr.id = r.product_id
         WHERE r.balance < 0
-        ORDER BY r.warehouse_id, r.product_id, r.period, r.day_order
+        ORDER BY r.organization_id, r.warehouse_id, r.product_id, r.period, r.day_order
         """,
-        ([k[0] for k in keys], [k[1] for k in keys], [affected[k] for k in keys]),
+        (orgs, whs, prs, [affected[k] for k in keys]),
     ).fetchall()
     if rows:
         raise NegativeBalanceError(rows)
@@ -204,16 +233,16 @@ def _next_month_start(d: date) -> date:
     return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
 
 
-def _range_sums(conn, start: date | None, stop: date | None,
-                warehouse_id: int | None, product_id: int | None) -> dict:
-    """Приход и расход за дни [start, stop) по парам (склад, товар).
+def _range_sums(conn, start: date | None, stop: date | None, filters: dict) -> dict:
+    """Приход и расход за дни [start, stop) по сочетаниям (организация, склад, товар).
 
     None означает «без ограничения». Полные месяцы берутся из итогов,
-    неполные края — из движений.
+    неполные края — из движений. filters: organization_id, warehouse_id, product_id (или None).
     """
-    parts, params = [], {"wh": warehouse_id, "pr": product_id}
-    dims_filter = ("(%(wh)s::bigint IS NULL OR warehouse_id = %(wh)s) AND "
-                   "(%(pr)s::bigint IS NULL OR product_id = %(pr)s)")
+    # В запрос попадают только заданные отборы, чтобы база могла использовать индексы.
+    params = {k: v for k, v in filters.items() if v is not None}
+    dims_filter = " AND ".join([f"{k} = %({k})s" for k in params] or ["true"])
+    parts = []
 
     m_from = None if start is None else _next_month_start(start)
     m_to = None if stop is None else _first_of_month(stop)
@@ -222,9 +251,10 @@ def _range_sums(conn, start: date | None, stop: date | None,
         # Полные месяцы из итогов.
         params.update(tf=m_from, tt=m_to)
         parts.append(
-            "SELECT warehouse_id, product_id, receipt, expense FROM reg_stock_totals "
-            f"WHERE {dims_filter} "
-            "AND (%(tf)s::date IS NULL OR month >= %(tf)s) AND (%(tt)s::date IS NULL OR month < %(tt)s)"
+            "SELECT organization_id, warehouse_id, product_id, receipt, expense FROM reg_stock_totals "
+            f"WHERE {dims_filter}"
+            + ("" if m_from is None else " AND month >= %(tf)s")
+            + ("" if m_to is None else " AND month < %(tt)s")
         )
         # Края: [start, m_from) и [m_to, stop).
         edges = []
@@ -240,22 +270,24 @@ def _range_sums(conn, start: date | None, stop: date | None,
             continue
         params[f"a{i}"], params[f"b{i}"] = a, b
         parts.append(
-            "SELECT warehouse_id, product_id, "
+            "SELECT organization_id, warehouse_id, product_id, "
             "CASE movement WHEN 'receipt' THEN quantity ELSE 0 END, "
             "CASE movement WHEN 'expense' THEN quantity ELSE 0 END FROM reg_stock_movement "
-            f"WHERE {dims_filter} "
-            f"AND (%(a{i})s::date IS NULL OR period >= %(a{i})s) "
-            f"AND (%(b{i})s::date IS NULL OR period < %(b{i})s)"
+            f"WHERE {dims_filter}"
+            + ("" if a is None else f" AND period >= %(a{i})s")
+            + ("" if b is None else f" AND period < %(b{i})s")
         )
 
     if not parts:
         return {}
     rows = conn.execute(
-        "SELECT warehouse_id, product_id, sum(r) AS receipt, sum(e) AS expense "
-        f"FROM ({' UNION ALL '.join(parts)}) AS s(warehouse_id, product_id, r, e) GROUP BY 1, 2",
+        "SELECT organization_id, warehouse_id, product_id, sum(r) AS receipt, sum(e) AS expense "
+        f"FROM ({' UNION ALL '.join(parts)}) AS s(organization_id, warehouse_id, product_id, r, e) "
+        "GROUP BY 1, 2, 3",
         params,
     ).fetchall()
-    return {(r["warehouse_id"], r["product_id"]): (r["receipt"], r["expense"]) for r in rows}
+    return {(r["organization_id"], r["warehouse_id"], r["product_id"]): (r["receipt"], r["expense"])
+            for r in rows}
 
 
 def _limit(on: date | None, boundary: str) -> date | None:
@@ -268,42 +300,46 @@ def _limit(on: date | None, boundary: str) -> date | None:
     raise ValueError(f"boundary: ожидается '{END_OF_DAY}' или '{START_OF_DAY}'")
 
 
+def _row(key: Key, **values) -> dict:
+    return {"organization_id": key[0], "warehouse_id": key[1], "product_id": key[2], **values}
+
+
 def balances(conn, on: date | None = None, boundary: str = END_OF_DAY,
-             warehouse_id: int | None = None, product_id: int | None = None) -> list[dict]:
-    """Остатки на дату `on`.
+             warehouse_id: int | None = None, product_id: int | None = None,
+             organization_id: int | None = None) -> list[dict]:
+    """Остатки на дату `on` по организациям, складам и товарам.
 
     boundary=END_OF_DAY (по умолчанию) — на конец дня, с движениями этого дня;
     boundary=START_OF_DAY — на начало дня, без движений этого дня.
     on=None — с учётом всех движений. Нулевые остатки не выводятся.
     """
-    sums = _range_sums(conn, None, _limit(on, boundary), warehouse_id, product_id)
-    return [
-        {"warehouse_id": wh, "product_id": pr, "balance": r - e}
-        for (wh, pr), (r, e) in sorted(sums.items()) if r - e != 0
-    ]
+    filters = {"organization_id": organization_id, "warehouse_id": warehouse_id, "product_id": product_id}
+    sums = _range_sums(conn, None, _limit(on, boundary), filters)
+    return [_row(key, balance=r - e) for key, (r, e) in sorted(sums.items()) if r - e != 0]
 
 
 def balance(conn, warehouse_id: int, product_id: int, on: date | None = None,
-            boundary: str = END_OF_DAY) -> Decimal:
-    rows = balances(conn, on, boundary, warehouse_id, product_id)
-    return rows[0]["balance"] if rows else Decimal("0")
+            boundary: str = END_OF_DAY, organization_id: int | None = None) -> Decimal:
+    """Остаток товара на складе. organization_id=None — сумма по всем организациям."""
+    rows = balances(conn, on, boundary, warehouse_id, product_id, organization_id)
+    return sum((r["balance"] for r in rows), Decimal("0"))
 
 
 def turnovers(conn, start: date, end: date, warehouse_id: int | None = None,
-              product_id: int | None = None) -> list[dict]:
+              product_id: int | None = None, organization_id: int | None = None) -> list[dict]:
     """Остатки и обороты за дни с `start` по `end` включительно.
 
     opening — остаток на начало дня start, closing — на конец дня end.
     """
-    before = _range_sums(conn, None, start, warehouse_id, product_id)
-    during = _range_sums(conn, start, end + timedelta(days=1), warehouse_id, product_id)
+    filters = {"organization_id": organization_id, "warehouse_id": warehouse_id, "product_id": product_id}
+    before = _range_sums(conn, None, start, filters)
+    during = _range_sums(conn, start, end + timedelta(days=1), filters)
     result = []
     for key in sorted(set(before) | set(during)):
         br, be = before.get(key, (0, 0))
         r, e = during.get(key, (0, 0))
         opening = Decimal(br) - Decimal(be)
-        row = {"warehouse_id": key[0], "product_id": key[1], "opening": opening,
-               "receipt": Decimal(r), "expense": Decimal(e), "closing": opening + r - e}
+        row = _row(key, opening=opening, receipt=Decimal(r), expense=Decimal(e), closing=opening + r - e)
         if row["opening"] or row["receipt"] or row["expense"]:
             result.append(row)
     return result

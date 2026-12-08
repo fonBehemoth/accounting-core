@@ -13,11 +13,11 @@ class NegativeBalanceError(AccountingError):
 
     def __init__(self, shortages):
         # shortages: по одной записи на пару склад+товар — первый документ, после которого
-        # остаток ушёл бы в минус: warehouse, product, period, balance, doc_type, number, day_order
+        # остаток ушёл бы в минус: organization, warehouse, product, period, balance, doc_type, number, day_order
         self.shortages = shortages
         names = {"receipt": "Приход", "issue": "Расход"}
         lines = [
-            f"Склад «{s['warehouse']}», товар «{s['product']}»: после документа "
+            f"Организация «{s['organization']}», склад «{s['warehouse']}», товар «{s['product']}»: после документа "
             f"«{names.get(s['doc_type'], s['doc_type'])} {s['number']}» "
             f"от {s['period']:%d.%m.%Y} (№ {s['day_order']} в дне) остаток стал бы {_qty(s['balance'])}."
             for s in shortages

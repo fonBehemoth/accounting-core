@@ -98,3 +98,11 @@ def test_invalid_prefixes(conn, value, message):
     with pytest.raises(NumberingError) as e:
         numbering.validate_prefix(conn, value)
     assert message in str(e.value)
+
+
+def test_imported_number_after_counter_started(conn, data):
+    assert new(conn, data) == "КЛ-ПР-000001"
+    new(conn, data, number="КЛ-ПР-000050")
+    assert new(conn, data) == "КЛ-ПР-000051"
+    new(conn, data, number="КЛ-ПР-000010")  # меньший номер счётчик не уменьшает
+    assert new(conn, data) == "КЛ-ПР-000052"

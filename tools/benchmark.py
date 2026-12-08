@@ -36,7 +36,7 @@ def fill(conn, n_docs: int) -> None:
                      "SELECT 'receipt', 'INIT-' || w, 1, %s, w, w, true FROM generate_series(1, %s) w",
                      (START, WAREHOUSES))
         conn.execute("INSERT INTO reg_stock_movement "
-                     "SELECT w, p, %s, 'receipt', w, p, 1000000 "
+                     "SELECT w, p, %s, 'receipt', 1, w, p, 1000000 "
                      "FROM generate_series(1, %s) w, generate_series(1, %s) p",
                      (START, WAREHOUSES, PRODUCTS))
         # Остальные: случайные приходы/расходы малых количеств по дням.
@@ -53,7 +53,7 @@ def fill(conn, n_docs: int) -> None:
             INSERT INTO reg_stock_movement
             SELECT d.id, l, d.doc_day,
                    CASE d.doc_type WHEN 'receipt' THEN 'receipt' ELSE 'expense' END,
-                   d.warehouse_id,
+                   d.organization_id, d.warehouse_id,
                    CASE WHEN l = 1 THEN 1 ELSE 2 + (d.id * 7 + l * 13) %% (%(p)s - 1) END,
                    1 + (d.id + l) %% 5
             FROM document d, generate_series(1, %(lines)s) l
@@ -61,10 +61,10 @@ def fill(conn, n_docs: int) -> None:
         """, {"p": PRODUCTS, "lines": LINES})
         conn.execute("""
             INSERT INTO reg_stock_totals
-            SELECT date_trunc('month', period)::date, warehouse_id, product_id,
+            SELECT date_trunc('month', period)::date, organization_id, warehouse_id, product_id,
                    coalesce(sum(quantity) FILTER (WHERE movement = 'receipt'), 0),
                    coalesce(sum(quantity) FILTER (WHERE movement = 'expense'), 0)
-            FROM reg_stock_movement GROUP BY 1, 2, 3
+            FROM reg_stock_movement GROUP BY 1, 2, 3, 4
         """)
         conn.execute("SELECT setval('document_id_seq', (SELECT max(id) FROM document))")
     conn.execute("ANALYZE")
@@ -87,9 +87,9 @@ def main():
     fill(conn, n_docs)
     mv = conn.execute("SELECT count(*) AS n FROM reg_stock_movement").fetchone()["n"]
     hot = conn.execute("SELECT count(*) AS n FROM reg_stock_movement "
-                       "WHERE warehouse_id = 1 AND product_id = 1").fetchone()["n"]
+                       "WHERE organization_id = 1 AND warehouse_id = 1 AND product_id = 1").fetchone()["n"]
     print(f"Заполнено за {time.perf_counter() - t:.0f} с: документов {n_docs + WAREHOUSES}, "
-          f"движений {mv}, у горячей пары склад+товар {hot} движений")
+          f"движений {mv}, у горячего сочетания организация+склад+товар {hot} движений")
 
     last_day = START + timedelta(days=DAYS)
 

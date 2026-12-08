@@ -94,13 +94,38 @@ def next_number(conn, doc_type: str, org_prefix: str) -> str:
     """Следующий номер документа вида doc_type организации с префиксом org_prefix.
 
     Вызывать внутри транзакции создания документа. Пример: КЛ-ПР-000015.
+    Счётчик хранится в document_number_counter; строка счётчика блокируется до конца
+    транзакции, поэтому два пользователя не получат один номер.
     """
     prefix = f"{org_prefix}-{doc_prefix(conn, doc_type)}"
-    # Блокировка на префикс: два пользователя не получат один номер.
-    conn.execute("SELECT pg_advisory_xact_lock(2, hashtext(%s))", (prefix,))
-    n = conn.execute(
-        "SELECT coalesce(max(substring(number FROM %s)::bigint), 0) + 1 AS n FROM document "
-        "WHERE doc_type = %s AND number ~ %s",
-        (f"^{prefix}-([0-9]{{1,18}})$", doc_type, f"^{prefix}-[0-9]{{1,18}}$"),
-    ).fetchone()["n"]
-    return format_number(prefix, n)
+    row = conn.execute(
+        "UPDATE document_number_counter SET last = last + 1 WHERE prefix = %s RETURNING last",
+        (prefix,),
+    ).fetchone()
+    if row is None:
+        # Первый документ с этим префиксом: начинаем с максимального уже существующего
+        # номера (например, после переноса документов из другой программы).
+        conn.execute("SELECT pg_advisory_xact_lock(2, hashtext(%s))", (prefix,))
+        row = conn.execute(
+            """
+            INSERT INTO document_number_counter (prefix, last)
+            SELECT %s, coalesce(max(substring(number FROM %s)::bigint), 0) + 1 FROM document
+            WHERE number ~ %s
+            ON CONFLICT (prefix) DO UPDATE SET last = document_number_counter.last + 1
+            RETURNING last
+            """,
+            (prefix, f"^{prefix}-([0-9]{{1,18}})$", f"^{prefix}-[0-9]{{1,18}}$"),
+        ).fetchone()
+    return format_number(prefix, row["last"])
+
+
+def register_number(conn, number: str) -> None:
+    """Учитывает явно заданный номер (перенос из другой программы), чтобы автонумерация
+    продолжилась после него: после КЛ-ПР-000120 следующий будет КЛ-ПР-000121."""
+    prefix, _, digits = number.rpartition("-")
+    if not prefix or not digits.isdigit() or len(digits) > 18:
+        return
+    conn.execute(
+        "UPDATE document_number_counter SET last = greatest(last, %s) WHERE prefix = %s",
+        (int(digits), prefix),
+    )

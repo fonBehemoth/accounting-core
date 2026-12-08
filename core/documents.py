@@ -13,7 +13,8 @@
 
 Любая ошибка (например, нехватка товара) откатывает операцию целиком.
 
-Порядок блокировок (чтобы не было взаимоблокировок): дни -> строка документа -> пары склад+товар.
+Порядок блокировок (чтобы не было взаимоблокировок): дни -> строка документа -> сочетания
+организация+склад+товар.
 """
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -52,7 +53,11 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
     with conn.transaction():
         register.lock_days(conn, [doc_date.date()])
         org = _organization(conn, organization_id)
-        number = (number or "").strip() or numbering.next_number(conn, doc_type, org["prefix"])
+        number = (number or "").strip()
+        if number:
+            numbering.register_number(conn, number)
+        else:
+            number = numbering.next_number(conn, doc_type, org["prefix"])
         try:
             with conn.transaction():
                 doc_id = conn.execute(
@@ -140,10 +145,11 @@ def move_in_day(conn, doc_id: int, position: int) -> None:
 
         # Перепроверяем все пары склад+товар, по которым есть движения в этом дне.
         dims = conn.execute(
-            "SELECT DISTINCT warehouse_id, product_id FROM reg_stock_movement WHERE period = %s",
+            "SELECT DISTINCT organization_id, warehouse_id, product_id FROM reg_stock_movement "
+            "WHERE period = %s",
             (day,),
         ).fetchall()
-        affected = {(r["warehouse_id"], r["product_id"]): day for r in dims}
+        affected = {(r["organization_id"], r["warehouse_id"], r["product_id"]): day for r in dims}
         register.lock_dims(conn, affected)
         register.check_no_negative(conn, affected)
 
@@ -244,7 +250,8 @@ def _post(conn, doc_id: int) -> None:
     doc = get_document(conn, doc_id)
     kind = register.RECEIPT if doc["doc_type"] == RECEIPT else register.EXPENSE
     movements = [
-        register.Movement(kind, doc["doc_day"], doc["warehouse_id"], ln["product_id"], ln["quantity"])
+        register.Movement(kind, doc["doc_day"], doc["organization_id"], doc["warehouse_id"],
+                          ln["product_id"], ln["quantity"])
         for ln in doc["lines"]
     ]
     register.write_movements(conn, doc_id, movements)

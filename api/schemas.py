@@ -92,6 +92,8 @@ class MoveIn(BaseModel):
 
 
 class BalanceRow(BaseModel):
+    organization_id: int
+    organization: str
     warehouse_id: int
     warehouse: str
     product_id: int
@@ -100,6 +102,8 @@ class BalanceRow(BaseModel):
 
 
 class TurnoverRow(BaseModel):
+    organization_id: int
+    organization: str
     warehouse_id: int
     warehouse: str
     product_id: int

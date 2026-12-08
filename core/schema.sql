@@ -53,36 +53,48 @@ CREATE TABLE document_line (
 );
 
 -- Регистр накопления «Остатки товаров», вид — остатки.
--- Измерения: склад, товар. Ресурс: количество.
+-- Измерения: организация, склад, товар. Ресурс: количество.
 -- Каждая строка — движение, принадлежит документу-регистратору.
 CREATE TABLE reg_stock_movement (
     recorder_id  bigint    NOT NULL REFERENCES document(id) ON DELETE CASCADE,
     line_no      integer   NOT NULL,
     period       date      NOT NULL,  -- день документа
     movement     varchar(7) NOT NULL CHECK (movement IN ('receipt', 'expense')),
+    organization_id bigint NOT NULL REFERENCES catalog_organization(id),
     warehouse_id bigint    NOT NULL REFERENCES catalog_warehouse(id),
     product_id   bigint    NOT NULL REFERENCES catalog_product(id),
     quantity     numeric(15,3) NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (recorder_id, line_no)
 );
-CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (warehouse_id, product_id, period);
+CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (organization_id, warehouse_id, product_id, period);
+-- Для отчётов «по складу и товару без организации» (итог по всем организациям).
+CREATE INDEX reg_stock_movement_wh_pr ON reg_stock_movement (warehouse_id, product_id, period);
 CREATE INDEX reg_stock_movement_period ON reg_stock_movement (period);
 
--- Итоги регистра по месяцам: приход и расход за месяц по паре склад+товар.
+-- Итоги регистра по месяцам: приход и расход за месяц по организации, складу и товару.
 -- Обновляются в той же транзакции, что и движения. Позволяют получить остаток
 -- на любую дату, не суммируя всю историю: итоги прошлых месяцев + движения
 -- текущего месяца до нужного дня.
 CREATE TABLE reg_stock_totals (
     month        date   NOT NULL,  -- первое число месяца
+    organization_id bigint NOT NULL REFERENCES catalog_organization(id),
     warehouse_id bigint NOT NULL REFERENCES catalog_warehouse(id),
     product_id   bigint NOT NULL REFERENCES catalog_product(id),
     receipt      numeric(18,3) NOT NULL DEFAULT 0,
     expense      numeric(18,3) NOT NULL DEFAULT 0,
-    PRIMARY KEY (warehouse_id, product_id, month)
+    PRIMARY KEY (organization_id, warehouse_id, product_id, month)
 );
+CREATE INDEX reg_stock_totals_wh_pr ON reg_stock_totals (warehouse_id, product_id, month);
 
 -- Настройки установки (страна и т. п.). Задаются при создании базы.
 CREATE TABLE settings (
     key   varchar(50) PRIMARY KEY,
     value text NOT NULL
+);
+
+-- Счётчики номеров документов по префиксу (например, «КЛ-ПР» -> 15).
+-- Нужны, чтобы не искать максимальный номер среди всех документов при каждом создании.
+CREATE TABLE document_number_counter (
+    prefix varchar(20) PRIMARY KEY,
+    last   bigint NOT NULL
 );

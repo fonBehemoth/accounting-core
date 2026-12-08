@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from core import documents as docs
+from core import organizations
 from core import register as reg
 from core.documents import ISSUE, RECEIPT, Line
 from core.errors import DocumentError, NegativeBalanceError
@@ -174,7 +175,8 @@ def test_balances_list_skips_zero(conn, data):
     issue(conn, data, "I-1", 2, 10, product="coffee")
     receipt(conn, data, "R-2", 1, 3, product="tea")
     assert reg.balances(conn) == [
-        {"warehouse_id": data["main"], "product_id": data["tea"], "balance": 3},
+        {"organization_id": data["org"], "warehouse_id": data["main"], "product_id": data["tea"],
+         "balance": 3},
     ]
 
 
@@ -186,7 +188,7 @@ def test_turnovers(conn, data):
     issue(conn, data, "I-3", 20, 1)            # последний день периода
     receipt(conn, data, "R-3", 25, 100)        # после периода
     assert reg.turnovers(conn, day(10), day(20)) == [{
-        "warehouse_id": data["main"], "product_id": data["coffee"],
+        "organization_id": data["org"], "warehouse_id": data["main"], "product_id": data["coffee"],
         "opening": 8, "receipt": 5, "expense": 5, "closing": 8,
     }]
 
@@ -466,3 +468,39 @@ def test_parallel_issues_in_different_months_cannot_both_take_stock(conn, other_
             t.join()
         assert len(errors) == 1, f"раунд {rnd}"
         assert bal(conn, data) == 2
+
+
+
+# --- Остатки отдельно по организациям -----------------------------------------------------
+
+def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
+    """Расход одной организации не может списать товар, пришедший на другую, даже на общем складе."""
+    other = organizations.create_organization(conn, "Dubois Trade")
+    docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 10)],
+                         post=True, organization_id=data["org"])
+    with pytest.raises(NegativeBalanceError) as e:
+        docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 1)],
+                             post=True, organization_id=other)
+    s = e.value.shortages[0]
+    assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-РС-000001"
+    assert "Организация «Dubois Trade»" in str(e.value)
+
+    docs.create_document(conn, RECEIPT, None, d(2), data["main"], [Line(data["coffee"], 4)],
+                         post=True, organization_id=other)
+    docs.create_document(conn, ISSUE, None, d(3), data["main"], [Line(data["coffee"], 4)],
+                         post=True, organization_id=other)
+    assert reg.balance(conn, data["main"], data["coffee"], organization_id=data["org"]) == 10
+    assert reg.balance(conn, data["main"], data["coffee"], organization_id=other) == 0
+    assert reg.balance(conn, data["main"], data["coffee"]) == 10  # всего по складу
+
+
+def test_balances_and_turnovers_by_organization(conn, data):
+    other = organizations.create_organization(conn, "Dubois Trade")
+    for org, qty in ((data["org"], 10), (other, 3)):
+        docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], qty)],
+                             post=True, organization_id=org)
+    rows = reg.balances(conn)
+    assert [(r["organization_id"], r["balance"]) for r in rows] == [(data["org"], 10), (other, 3)]
+    assert [r["balance"] for r in reg.balances(conn, organization_id=other)] == [3]
+    t = reg.turnovers(conn, day(1), day(31), organization_id=data["org"])
+    assert len(t) == 1 and t[0]["receipt"] == 10
