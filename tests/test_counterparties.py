@@ -2,7 +2,7 @@ import pytest
 
 from core import counterparties as cps
 from core import documents as docs
-from core.counterparties import CounterpartyError
+from core.counterparties import CounterpartyError, DuplicateCodeError
 from core.documents import RECEIPT, Line
 from tests.conftest import d
 
@@ -30,13 +30,32 @@ def test_empty_code_is_allowed_and_not_unique(conn):
     assert cps.get_counterparty(conn, a)["code"] is None and cps.get_counterparty(conn, b)["code"] is None
 
 
-def test_code_is_unique(conn):
+def test_duplicate_code_requires_confirmation(conn):
+    first = cps.create_counterparty(conn, "Daniel Keller (FOP)", "1759013776")
+    with pytest.raises(DuplicateCodeError) as e:
+        cps.create_counterparty(conn, "Daniel Keller", "1759013776")
+    assert [x["name"] for x in e.value.existing] == ["Daniel Keller (FOP)"]
+    assert "Всё равно сохранить?" in str(e.value)
+    assert len(cps.list_counterparties(conn)) == 1  # без подтверждения ничего не создано
+
+    second = cps.create_counterparty(conn, "Daniel Keller", "1759013776", allow_duplicate_code=True)
+    assert {c["id"] for c in cps.find_by_code(conn, "1759013776")} == {first, second}
+
+
+def test_update_with_duplicate_code_requires_confirmation(conn):
     cps.create_counterparty(conn, "Keller Logistics", "14360570")
-    with pytest.raises(CounterpartyError, match="Keller Logistics"):
-        cps.create_counterparty(conn, "Other", "14360570")
     other = cps.create_counterparty(conn, "Other", "00032129")
-    with pytest.raises(CounterpartyError):
+    with pytest.raises(DuplicateCodeError):
         cps.update_counterparty(conn, other, "Other", "14360570")
+    assert cps.get_counterparty(conn, other)["code"] == "00032129"
+    cps.update_counterparty(conn, other, "Other", "14360570", allow_duplicate_code=True)
+    assert cps.get_counterparty(conn, other)["code"] == "14360570"
+
+
+def test_saving_own_code_again_is_not_a_duplicate(conn):
+    c = cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    cps.update_counterparty(conn, c, "Keller Logistics LLC", "14360570")
+    assert cps.get_counterparty(conn, c)["name"] == "Keller Logistics LLC"
 
 
 def test_document_counterparty_set_change_clear(conn, data):

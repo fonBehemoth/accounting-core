@@ -146,7 +146,11 @@ def test_counterparties_api_and_document_counterparty(client, ids):
     bad = client.post("/api/counterparties", json={"name": "Typo Ltd", "code": "14360571"})
     assert bad.status_code == 400 and "контрольной цифры" in bad.json()["message"]
     dup = client.post("/api/counterparties", json={"name": "Copy", "code": "14360570"})
-    assert dup.status_code == 400 and "Clara Dubois Supplies" in dup.json()["message"]
+    assert dup.status_code == 409 and dup.json()["error"] == "duplicate_code"
+    assert dup.json()["existing"][0]["name"] == "Clara Dubois Supplies"
+    ok = client.post("/api/counterparties", json={"name": "Copy", "code": "14360570",
+                                                   "confirm_duplicate_code": True})
+    assert ok.status_code == 201
     cid = sup.json()["id"]
     d = client.post("/api/documents", json={
         "doc_type": "receipt", "counterparty_id": cid, "doc_date": "2026-12-01", "warehouse_id": ids["wh"],

@@ -33,7 +33,8 @@ CREATE TABLE catalog_counterparty (
     code        varchar(10),
     deletion_mark boolean NOT NULL DEFAULT false
 );
-CREATE UNIQUE INDEX catalog_counterparty_code_uq ON catalog_counterparty (code) WHERE code IS NOT NULL;
+-- Код не уникален: повтор допускается только с подтверждением пользователя (проверяет ядро).
+CREATE INDEX catalog_counterparty_code ON catalog_counterparty (code) WHERE code IS NOT NULL;
 
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
 -- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).

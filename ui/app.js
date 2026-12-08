@@ -19,7 +19,10 @@ async function api(method, url, body) {
     if (!msg && data && Array.isArray(data.detail)) {
       msg = "Проверьте поля: " + data.detail.map(d => d.loc.slice(1).join(".")).join(", ");
     }
-    throw new Error(msg || `Ошибка ${res.status}`);
+    const err = new Error(msg || `Ошибка ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -121,23 +124,34 @@ async function counterpartiesScreen() {
   const items = await api("GET", "/api/counterparties");
   const name = h("input", { placeholder: "Наименование", size: 40 });
   const code = h("input", { placeholder: "ЄДРПОУ / РНОКПП", size: 14, maxlength: 12 });
+  // Повторный код: программа спрашивает подтверждение и только тогда сохраняет.
+  const withConfirm = async (send) => {
+    try { await send(false); }
+    catch (e) {
+      if (!(e.data && e.data.error === "duplicate_code")) throw e;
+      if (!window.confirm(e.message)) return false;
+      await send(true);
+    }
+    return true;
+  };
   const add = () => guarded(async () => {
-    await api("POST", "/api/counterparties", { name: name.value, code: code.value || null });
-    route();
+    if (await withConfirm(confirm => api("POST", "/api/counterparties",
+      { name: name.value, code: code.value || null, confirm_duplicate_code: confirm }))) route();
   });
   const rows = items.map(c => {
     const n = h("input", { value: c.name, size: 40 });
     const k = h("input", { value: c.code || "", size: 14, maxlength: 12 });
     const save = () => guarded(async () => {
-      await api("PUT", `/api/counterparties/${c.id}`, { name: n.value, code: k.value || null });
-      route();
+      if (await withConfirm(confirm => api("PUT", `/api/counterparties/${c.id}`,
+        { name: n.value, code: k.value || null, confirm_duplicate_code: confirm }))) route();
     });
     return h("tr", {}, h("td", {}, n), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
   });
   app.replaceChildren(
     h("h1", {}, "Контрагенты"),
     h("p", { class: "muted" }, "Поставщики и покупатели. Код: ЄДРПОУ (8 цифр) для юридических лиц или РНОКПП (10 цифр) " +
-      "для ФОП и физических лиц; необязателен, при вводе проверяется."),
+      "для ФОП и физических лиц; необязателен, при вводе проверяется. Если код уже есть у другого контрагента, " +
+      "программа спросит подтверждение."),
     h("div", { class: "toolbar" }, name, code, h("button", { class: "primary", onclick: add }, "Добавить")),
     h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Код"), h("th", {}, "")),
       rows.length ? rows : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Контрагентов нет"))),

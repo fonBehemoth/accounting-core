@@ -4,7 +4,12 @@
 Код контрагента (Украина):
 - ЄДРПОУ — 8 цифр, у юридических лиц;
 - РНОКПП (ІПН) — 10 цифр, у ФОП и физических лиц.
-Код необязателен, но если указан — проверяется контрольная цифра и уникальность.
+Код необязателен, но если указан — проверяется контрольная цифра.
+
+Повторный код (решение Андрея 08.12.2026): не запрещён, но требует подтверждения.
+Без подтверждения ядро бросает DuplicateCodeError со списком контрагентов, у которых
+этот код уже есть; интерфейс спрашивает «Всё равно создать?» и повторяет запрос
+с allow_duplicate_code=True. Законный пример: один человек как ФОП и как физлицо.
 """
 import psycopg
 
@@ -14,6 +19,15 @@ from .errors import AccountingError
 
 class CounterpartyError(AccountingError):
     """Ошибка в данных контрагента."""
+
+
+class DuplicateCodeError(CounterpartyError):
+    """Код уже есть у других контрагентов; нужно подтверждение пользователя."""
+
+    def __init__(self, code: str, existing: list[dict]):
+        self.code, self.existing = code, existing
+        names = ", ".join(f"«{e['name']}»" for e in existing)
+        super().__init__(f"Код {code} уже есть у контрагента {names}. Всё равно сохранить?")
 
 
 # --- Проверка кодов (Украина) ---------------------------------------------------------
@@ -52,25 +66,33 @@ def validate_code(conn, code: str | None) -> str | None:
 
 # --- Справочник -------------------------------------------------------------------------
 
-def create_counterparty(conn: psycopg.Connection, name: str, code: str | None = None) -> int:
+def create_counterparty(conn: psycopg.Connection, name: str, code: str | None = None,
+                        allow_duplicate_code: bool = False) -> int:
     name, code = _clean_name(name), validate_code(conn, code)
-    try:
+    with conn.transaction():
+        _check_duplicate(conn, code, None, allow_duplicate_code)
         return conn.execute(
             "INSERT INTO catalog_counterparty (name, code) VALUES (%s, %s) RETURNING id", (name, code)
         ).fetchone()["id"]
-    except psycopg.errors.UniqueViolation:
-        raise CounterpartyError(_duplicate(conn, code)) from None
 
 
-def update_counterparty(conn, counterparty_id: int, name: str, code: str | None) -> None:
+def update_counterparty(conn, counterparty_id: int, name: str, code: str | None,
+                        allow_duplicate_code: bool = False) -> None:
     name, code = _clean_name(name), validate_code(conn, code)
-    try:
+    with conn.transaction():
+        _check_duplicate(conn, code, counterparty_id, allow_duplicate_code)
         cur = conn.execute("UPDATE catalog_counterparty SET name = %s, code = %s WHERE id = %s",
                            (name, code, counterparty_id))
-    except psycopg.errors.UniqueViolation:
-        raise CounterpartyError(_duplicate(conn, code)) from None
-    if cur.rowcount == 0:
-        raise CounterpartyError(f"Контрагент {counterparty_id} не найден")
+        if cur.rowcount == 0:
+            raise CounterpartyError(f"Контрагент {counterparty_id} не найден")
+
+
+def find_by_code(conn, code: str, exclude_id: int | None = None) -> list[dict]:
+    return conn.execute(
+        "SELECT id, name, code FROM catalog_counterparty WHERE code = %s AND id IS DISTINCT FROM %s "
+        "ORDER BY name",
+        (code, exclude_id),
+    ).fetchall()
 
 
 def list_counterparties(conn) -> list[dict]:
@@ -92,7 +114,11 @@ def _clean_name(name: str) -> str:
     return name
 
 
-def _duplicate(conn, code: str) -> str:
-    row = conn.execute("SELECT name FROM catalog_counterparty WHERE code = %s", (code,)).fetchone()
-    who = f" у контрагента «{row['name']}»" if row else ""
-    return f"Код {code} уже есть{who}"
+def _check_duplicate(conn, code: str | None, own_id: int | None, allowed: bool) -> None:
+    if code is None:
+        return
+    # Двое одновременно вводят один код без подтверждения — второй увидит первого.
+    conn.execute("SELECT pg_advisory_xact_lock(3, hashtext(%s))", (code,))
+    existing = find_by_code(conn, code, own_id)
+    if existing and not allowed:
+        raise DuplicateCodeError(code, existing)

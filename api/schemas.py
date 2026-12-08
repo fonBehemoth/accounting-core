@@ -29,6 +29,7 @@ class Organization(BaseModel):
 class CounterpartyIn(BaseModel):
     name: str
     code: str | None = None  # ЄДРПОУ (8 цифр) или РНОКПП (10 цифр)
+    confirm_duplicate_code: bool = False  # пользователь подтвердил повторный код
 
 
 class Counterparty(BaseModel):
