@@ -38,9 +38,12 @@ DOC_TYPES = {RECEIPT: "Приход товаров", ISSUE: "Расход тов
 
 
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
-                    warehouse_id: int, lines: list[Line], post: bool = False) -> int:
-    """Создаёт документ. Номер присваивается автоматически: ПР-000001, РС-000001...
+                    warehouse_id: int, lines: list[Line], post: bool = False,
+                    organization_id: int | None = None) -> int:
+    """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
 
+    organization_id можно не указывать, только если в базе ровно одна организация.
+    Организацию документа после создания изменить нельзя: от неё зависит номер.
     Явный номер (number) — только для служебного использования, например переноса
     документов из другой программы с их старыми номерами. Пользователь номер не вводит.
     """
@@ -48,13 +51,14 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
     with conn.transaction():
         register.lock_days(conn, [doc_date.date()])
-        number = (number or "").strip() or numbering.next_number(conn, doc_type)
+        org = _organization(conn, organization_id)
+        number = (number or "").strip() or numbering.next_number(conn, doc_type, org["prefix"])
         try:
             with conn.transaction():
                 doc_id = conn.execute(
-                    "INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order) "
-                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                    (doc_type, number, doc_date, warehouse_id, _next_order(conn, doc_date.date())),
+                    "INSERT INTO document (doc_type, number, organization_id, doc_date, warehouse_id, day_order) "
+                    "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+                    (doc_type, number, org["id"], doc_date, warehouse_id, _next_order(conn, doc_date.date())),
                 ).fetchone()["id"]
         except psycopg.errors.UniqueViolation:
             raise DocumentError(f"Номер «{number}» уже есть у другого документа этого вида") from None
@@ -149,9 +153,10 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
     return conn.execute(
         """
         SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted,
-               d.warehouse_id, w.name AS warehouse,
+               d.warehouse_id, w.name AS warehouse, d.organization_id, o.name AS organization,
                (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity
         FROM document d JOIN catalog_warehouse w ON w.id = d.warehouse_id
+        JOIN catalog_organization o ON o.id = d.organization_id
         WHERE d.doc_day BETWEEN %s AND %s AND (%s::varchar IS NULL OR d.doc_type = %s)
         ORDER BY d.doc_day, d.day_order
         """,
@@ -178,6 +183,21 @@ def get_document(conn, doc_id: int) -> dict:
         (doc_id,),
     ).fetchall()
     return doc
+
+
+def _organization(conn, organization_id: int | None) -> dict:
+    if organization_id is None:
+        rows = conn.execute(
+            "SELECT id, prefix FROM catalog_organization ORDER BY id LIMIT 2 FOR SHARE").fetchall()
+        if len(rows) != 1:
+            raise DocumentError("Укажите организацию документа" if rows
+                                else "Сначала заполните справочник «Организации»")
+        return rows[0]
+    row = conn.execute("SELECT id, prefix FROM catalog_organization WHERE id = %s FOR SHARE",
+                       (organization_id,)).fetchone()
+    if row is None:
+        raise DocumentError(f"Организация {organization_id} не найдена")
+    return row
 
 
 def _next_order(conn, day: date) -> int:

@@ -14,6 +14,22 @@ class CatalogItem(CatalogItemIn):
     id: int
 
 
+class OrganizationIn(BaseModel):
+    name: str
+    prefix: str | None = None  # пусто — программа подберёт по названию
+
+
+class Organization(BaseModel):
+    id: int
+    name: str
+    prefix: str
+    has_documents: bool  # есть документы — префикс менять нельзя
+
+
+class PrefixSuggestion(BaseModel):
+    prefix: str
+
+
 class LineIn(BaseModel):
     product_id: int
     quantity: Decimal = Field(gt=0, max_digits=15, decimal_places=3)
@@ -21,6 +37,7 @@ class LineIn(BaseModel):
 
 class DocumentIn(BaseModel):
     doc_type: Literal["receipt", "issue"]
+    organization_id: int | None = None  # можно не указывать, если организация одна
     doc_date: datetime
     warehouse_id: int
     lines: list[LineIn]
@@ -47,6 +64,8 @@ class Document(BaseModel):
     doc_date: datetime
     doc_day: date
     day_order: int
+    organization_id: int
+    organization: str
     warehouse_id: int
     warehouse: str
     posted: bool
@@ -60,6 +79,8 @@ class DocumentListItem(BaseModel):
     doc_date: datetime
     doc_day: date
     day_order: int
+    organization_id: int
+    organization: str
     warehouse_id: int
     warehouse: str
     posted: bool

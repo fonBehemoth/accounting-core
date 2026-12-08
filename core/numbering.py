@@ -56,6 +56,10 @@ def validate_country(code: str) -> str:
     return code
 
 
+def alphabet(conn) -> str:
+    return _config(country(conn))["alphabet"]
+
+
 def doc_prefix(conn, doc_type: str) -> str:
     prefixes = _config(country(conn))["doc_prefixes"]
     if doc_type not in prefixes:
@@ -86,9 +90,12 @@ def format_number(prefix: str, n: int) -> str:
     return f"{prefix}-{n:0{DIGITS}d}"
 
 
-def next_number(conn, doc_type: str) -> str:
-    """Следующий номер документа вида doc_type. Вызывать внутри транзакции создания документа."""
-    prefix = doc_prefix(conn, doc_type)
+def next_number(conn, doc_type: str, org_prefix: str) -> str:
+    """Следующий номер документа вида doc_type организации с префиксом org_prefix.
+
+    Вызывать внутри транзакции создания документа. Пример: КЛ-ПР-000015.
+    """
+    prefix = f"{org_prefix}-{doc_prefix(conn, doc_type)}"
     # Блокировка на префикс: два пользователя не получат один номер.
     conn.execute("SELECT pg_advisory_xact_lock(2, hashtext(%s))", (prefix,))
     n = conn.execute(

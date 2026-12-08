@@ -10,9 +10,10 @@ from psycopg_pool import ConnectionPool
 
 from core import db
 from core.catalogs import CatalogError
+from core.organizations import OrganizationError
 from core.errors import AccountingError, DocumentError, NegativeBalanceError
 
-from .routes import catalogs, documents, stock
+from .routes import catalogs, documents, organizations, stock
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -44,15 +45,16 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
     async def accounting(_: Request, exc: AccountingError):
         code = 404 if "не найден" in str(exc) else 400
         kind = "document" if isinstance(exc, DocumentError) else \
-               "catalog" if isinstance(exc, CatalogError) else "accounting"
+               "catalog" if isinstance(exc, (CatalogError, OrganizationError)) else "accounting"
         return JSONResponse(status_code=code, content={"error": kind, "message": str(exc)})
 
     @app.exception_handler(ForeignKeyViolation)
     async def bad_reference(_: Request, exc: ForeignKeyViolation):
         return JSONResponse(status_code=400, content={
-            "error": "reference", "message": "Указан несуществующий склад или товар"})
+            "error": "reference", "message": "Указан несуществующий склад, товар или организация"})
 
     app.include_router(catalogs.router, prefix="/api")
+    app.include_router(organizations.router, prefix="/api")
     app.include_router(documents.router, prefix="/api")
     app.include_router(stock.router, prefix="/api")
 

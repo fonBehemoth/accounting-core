@@ -24,6 +24,7 @@
 | Объект | Где |
 |---|---|
 | Справочники «Товары», «Склады» | `core/catalogs.py`, таблицы `catalog_*` |
+| Справочник «Организации», префиксы | `core/organizations.py`, таблица `catalog_organization` |
 | Документы «Приход товаров», «Расход товаров» (шапка + строки) | `core/documents.py`, таблицы `document`, `document_line` |
 | Регистр накопления «Остатки товаров» (измерения: склад, товар; ресурс: количество) | `core/register.py`, таблица `reg_stock_movement` |
 | Тесты | `tests/test_stock_register.py` |

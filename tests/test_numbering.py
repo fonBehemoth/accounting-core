@@ -2,15 +2,17 @@ import threading
 
 import pytest
 
-from core import db, numbering
+from core import db, numbering, organizations
 from core import documents as docs
 from core.documents import ISSUE, RECEIPT, Line
+from core.errors import DocumentError
 from core.numbering import NumberingError
 from tests.conftest import TEST_DSN, d
 
 
-def new(conn, data, kind=RECEIPT, number=None):
-    doc_id = docs.create_document(conn, kind, number, d(1), data["main"], [Line(data["coffee"], 1)])
+def new(conn, data, kind=RECEIPT, number=None, org=None):
+    doc_id = docs.create_document(conn, kind, number, d(1), data["main"], [Line(data["coffee"], 1)],
+                                  organization_id=org)
     return docs.get_document(conn, doc_id)["number"]
 
 
@@ -26,20 +28,34 @@ def test_unknown_country_is_rejected(conn):
 def test_init_schema_keeps_existing_data_and_country(conn, data):
     assert db.init_schema(conn, country="UA") is False
     assert numbering.country(conn) == "UA"
-    assert new(conn, data) == "ПР-000001"
+    assert new(conn, data) == "КЛ-ПР-000001"
 
 
 def test_numbers_have_type_prefix_and_separate_sequences(conn, data):
-    assert [new(conn, data) for _ in range(3)] == ["ПР-000001", "ПР-000002", "ПР-000003"]
-    assert new(conn, data, ISSUE) == "РС-000001"
-    assert new(conn, data) == "ПР-000004"
+    assert [new(conn, data) for _ in range(3)] == ["КЛ-ПР-000001", "КЛ-ПР-000002", "КЛ-ПР-000003"]
+    assert new(conn, data, ISSUE) == "КЛ-РС-000001"
+    assert new(conn, data) == "КЛ-ПР-000004"
+
+
+def test_each_organization_has_own_sequence(conn, data):
+    other = organizations.create_organization(conn, "Dubois Trade")  # ДТ
+    assert new(conn, data, org=data["org"]) == "КЛ-ПР-000001"
+    assert new(conn, data, org=other) == "ДТ-ПР-000001"
+    assert new(conn, data, org=other) == "ДТ-ПР-000002"
+    assert new(conn, data, org=data["org"]) == "КЛ-ПР-000002"
+
+
+def test_organization_is_required_when_several(conn, data):
+    organizations.create_organization(conn, "Dubois Trade")
+    with pytest.raises(DocumentError):
+        new(conn, data)
 
 
 def test_imported_numbers_do_not_break_sequence(conn, data):
     """Перенос из другой программы: старые номера сохраняются, нумерация продолжается."""
-    assert new(conn, data, number="ПР-000120") == "ПР-000120"
+    assert new(conn, data, number="КЛ-ПР-000120") == "КЛ-ПР-000120"
     assert new(conn, data, number="BAS-77") == "BAS-77"
-    assert new(conn, data) == "ПР-000121"
+    assert new(conn, data) == "КЛ-ПР-000121"
 
 
 def test_parallel_creation_gets_unique_numbers(conn, other_conn, data):
@@ -60,7 +76,7 @@ def test_parallel_creation_gets_unique_numbers(conn, other_conn, data):
     for t in threads:
         t.join()
     assert failures == []
-    assert sorted(got) == [f"ПР-{n:06d}" for n in range(1, 21)]
+    assert sorted(got) == [f"КЛ-ПР-{n:06d}" for n in range(1, 21)]
 
 
 @pytest.mark.parametrize("value, expected", [("кл", "КЛ"), (" ДБ ", "ДБ"), ("ЇЖА", "ЇЖА")])

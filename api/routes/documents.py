@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 
 from core import catalogs
 from core import documents as docs
+from core import organizations as orgs
 
 from ..deps import get_conn
 from ..schemas import Document, DocumentIn, DocumentListItem, DocumentUpdate, MoveIn
@@ -19,6 +20,7 @@ def _full(conn, doc_id: int) -> dict:
     doc = docs.get_document(conn, doc_id)
     names = catalogs.names(conn)
     doc["warehouse"] = names["warehouse"][doc["warehouse_id"]]
+    doc["organization"] = orgs.get_organization(conn, doc["organization_id"])["name"]
     for ln in doc["lines"]:
         ln["product"] = names["product"][ln["product_id"]]
     return doc
@@ -32,7 +34,8 @@ def list_documents(start: date, end: date, doc_type: str | None = None, conn=Dep
 @router.post("", response_model=Document, status_code=201)
 def create_document(body: DocumentIn, conn=Depends(get_conn)):
     doc_id = docs.create_document(conn, body.doc_type, None, body.doc_date,
-                                  body.warehouse_id, _lines(body.lines), post=body.post)
+                                  body.warehouse_id, _lines(body.lines), post=body.post,
+                                  organization_id=body.organization_id)
     return _full(conn, doc_id)
 
 

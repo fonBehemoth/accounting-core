@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 import pytest
 
-from core import catalogs, db
+from core import catalogs, db, organizations
 
 TEST_DSN = os.environ.get(
     "ACCOUNTING_TEST_DSN", "postgresql://postgres:postgres@localhost:5432/accounting_test"
@@ -30,6 +30,7 @@ def other_conn(conn):
 def data(conn):
     """Демо-справочники."""
     return {
+        "org": organizations.create_organization(conn, "Keller Logistics LLC"),  # префикс КЛ
         "main": catalogs.create_warehouse(conn, "WH-01", "Main warehouse (Keller Logistics)"),
         "branch": catalogs.create_warehouse(conn, "WH-02", "Branch warehouse (Dubois Trade)"),
         "coffee": catalogs.create_product(conn, "P-001", "Coffee beans 1 kg"),

@@ -16,13 +16,23 @@ CREATE TABLE catalog_warehouse (
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
+-- Справочник «Организации». Префикс организации входит в номера её документов (КЛ-ПР-000015).
+-- Префикс уникален; после первого документа организации не меняется (проверяет ядро).
+CREATE TABLE catalog_organization (
+    id          bigserial PRIMARY KEY,
+    name        varchar(150) NOT NULL,
+    prefix      varchar(3)   NOT NULL UNIQUE,
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
 -- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).
 -- Время в doc_date и внутренний id порядок не определяют.
 CREATE TABLE document (
     id          bigserial PRIMARY KEY,
     doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('receipt', 'issue')),
-    number      varchar(20) NOT NULL,
+    number      varchar(30) NOT NULL,
+    organization_id bigint  NOT NULL REFERENCES catalog_organization(id),
     doc_date    timestamp   NOT NULL,
     doc_day     date        GENERATED ALWAYS AS (doc_date::date) STORED,
     day_order   integer     NOT NULL CHECK (day_order > 0),

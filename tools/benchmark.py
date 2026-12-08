@@ -30,9 +30,10 @@ def fill(conn, n_docs: int) -> None:
                      "SELECT 'WH-' || g, 'Warehouse ' || g FROM generate_series(1, %s) g", (WAREHOUSES,))
         conn.execute("INSERT INTO catalog_product (code, name) "
                      "SELECT 'P-' || g, 'Product ' || g FROM generate_series(1, %s) g", (PRODUCTS,))
+        conn.execute("INSERT INTO catalog_organization (name, prefix) VALUES ('Keller Logistics', 'КЛ')")
         # Документ 1: начальный приход всего на все склады в первый день.
-        conn.execute("INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order, posted) "
-                     "SELECT 'receipt', 'INIT-' || w, %s, w, w, true FROM generate_series(1, %s) w",
+        conn.execute("INSERT INTO document (doc_type, number, organization_id, doc_date, warehouse_id, day_order, posted) "
+                     "SELECT 'receipt', 'INIT-' || w, 1, %s, w, w, true FROM generate_series(1, %s) w",
                      (START, WAREHOUSES))
         conn.execute("INSERT INTO reg_stock_movement "
                      "SELECT w, p, %s, 'receipt', w, p, 1000000 "
@@ -41,8 +42,8 @@ def fill(conn, n_docs: int) -> None:
         # Остальные: случайные приходы/расходы малых количеств по дням.
         # 10%% строк — по одному «горячему» товару (product 1), чтобы проверить худший случай.
         conn.execute("""
-            INSERT INTO document (doc_type, number, doc_date, warehouse_id, day_order, posted)
-            SELECT CASE WHEN g %% 3 = 0 THEN 'receipt' ELSE 'issue' END, 'D-' || g,
+            INSERT INTO document (doc_type, number, organization_id, doc_date, warehouse_id, day_order, posted)
+            SELECT CASE WHEN g %% 3 = 0 THEN 'receipt' ELSE 'issue' END, 'D-' || g, 1,
                    %(start)s::date + 1 + (g - 1) * %(days)s / %(n)s,
                    1 + g %% %(wh)s,
                    %(wh)s + g, true
@@ -91,10 +92,9 @@ def main():
           f"движений {mv}, у горячей пары склад+товар {hot} движений")
 
     last_day = START + timedelta(days=DAYS)
-    counter = iter(range(10**9))
 
     def post_issue(when: date, product: int):
-        doc = docs.create_document(conn, ISSUE, f"B-{next(counter)}",
+        doc = docs.create_document(conn, ISSUE, None,
                                    datetime.combine(when, datetime.min.time()), 1,
                                    [Line(product, 1)] if product == 1 else
                                    [Line(product + i, 1) for i in range(LINES)], post=True)

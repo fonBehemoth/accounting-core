@@ -13,6 +13,8 @@ def client(conn):  # conn очищает базу перед тестом
 
 @pytest.fixture
 def ids(client):
+    org = client.post("/api/organizations", json={"name": "Keller Logistics"}).json()
+    assert org["prefix"] == "КЛ"
     wh = client.post("/api/warehouses", json={"code": "WH-01", "name": "Main warehouse"}).json()["id"]
     coffee = client.post("/api/products", json={"code": "P-001", "name": "Coffee beans 1 kg"}).json()["id"]
     return {"wh": wh, "coffee": coffee}
@@ -41,10 +43,10 @@ def test_document_lifecycle_and_auto_number(client, ids):
     r = doc(client, ids, "receipt", 1, 10)
     assert r.status_code == 201
     d = r.json()
-    assert d["number"] == "ПР-000001" and d["posted"] and d["day_order"] == 1
+    assert d["number"] == "КЛ-ПР-000001" and d["posted"] and d["day_order"] == 1
     assert d["lines"][0]["product"] == "Coffee beans 1 kg"
-    assert doc(client, ids, "receipt", 1, 1).json()["number"] == "ПР-000002"
-    assert doc(client, ids, "issue", 2, 1).json()["number"] == "РС-000001"
+    assert doc(client, ids, "receipt", 1, 1).json()["number"] == "КЛ-ПР-000002"
+    assert doc(client, ids, "issue", 2, 1).json()["number"] == "КЛ-РС-000001"
 
     assert client.post(f"/api/documents/{d['id']}/unpost").json()["posted"] is False
     assert client.post(f"/api/documents/{d['id']}/post").json()["posted"] is True
@@ -55,14 +57,14 @@ def test_document_lifecycle_and_auto_number(client, ids):
 
 def test_negative_balance_returns_409_with_details(client, ids):
     doc(client, ids, "receipt", 1, 10)
-    doc(client, ids, "issue", 20, 8)  # РС-000001
+    doc(client, ids, "issue", 20, 8)  # КЛ-РС-000001
     r = doc(client, ids, "issue", 10, 3)
     assert r.status_code == 409
     body = r.json()
     assert body["error"] == "negative_balance"
-    assert body["shortages"][0]["number"] == "РС-000001"
+    assert body["shortages"][0]["number"] == "КЛ-РС-000001"
     assert body["shortages"][0]["balance"] == "-1.000"
-    assert "Расход РС-000001" in body["message"]
+    assert "Расход КЛ-РС-000001" in body["message"]
 
 
 def test_balances_turnovers_and_day_list(client, ids):
@@ -109,4 +111,27 @@ def test_number_cannot_be_set_through_api(client, ids):
     r = client.post("/api/documents", json={
         "doc_type": "receipt", "number": "MY-1", "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
         "lines": [{"product_id": ids["coffee"], "quantity": "1"}]})
-    assert r.json()["number"] == "ПР-000001"  # лишнее поле игнорируется
+    assert r.json()["number"] == "КЛ-ПР-000001"  # лишнее поле игнорируется
+
+
+def test_organizations_api(client):
+    assert client.get("/api/organizations/suggest-prefix", params={"name": "Dubois Trade SARL"}).json() == {"prefix": "ДТ"}
+    a = client.post("/api/organizations", json={"name": "Dubois Trade", "prefix": "дт"}).json()
+    assert a["prefix"] == "ДТ" and a["has_documents"] is False
+    dup = client.post("/api/organizations", json={"name": "Other", "prefix": "ДТ"})
+    assert dup.status_code == 400 and "уже занят" in dup.json()["message"]
+    bad = client.post("/api/organizations", json={"name": "Other", "prefix": "D1"})
+    assert bad.status_code == 400
+    b = client.post("/api/organizations", json={"name": "Daniel Keller FOP"}).json()
+    # Две организации — в документе организацию нужно указать явно.
+    wh = client.post("/api/warehouses", json={"code": "W", "name": "W"}).json()["id"]
+    p = client.post("/api/products", json={"code": "P", "name": "P"}).json()["id"]
+    body = {"doc_type": "receipt", "doc_date": "2026-12-01", "warehouse_id": wh,
+            "lines": [{"product_id": p, "quantity": "1"}]}
+    assert client.post("/api/documents", json=body).status_code == 400
+    d = client.post("/api/documents", json={**body, "organization_id": b["id"]}).json()
+    assert d["number"] == f"{b['prefix']}-ПР-000001" and d["organization"] == "Daniel Keller FOP"
+    locked = client.put(f"/api/organizations/{b['id']}", json={"name": "Daniel Keller FOP", "prefix": "ДКФ"})
+    assert locked.status_code == 400 and "не может быть изменён" in locked.json()["message"]
+    renamed = client.put(f"/api/organizations/{b['id']}", json={"name": "Daniel Keller"})
+    assert renamed.status_code == 200 and renamed.json()["name"] == "Daniel Keller"

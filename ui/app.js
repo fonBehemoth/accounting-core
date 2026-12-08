@@ -75,6 +75,46 @@ function catalogScreen(kind, title) {
   };
 }
 
+// ---------- Организации ----------
+
+async function organizationsScreen() {
+  const items = await api("GET", "/api/organizations");
+  const name = h("input", { placeholder: "Наименование", size: 40 });
+  const prefix = h("input", { placeholder: "Префикс", size: 5, maxlength: 3 });
+  let prefixTouched = false;
+  prefix.addEventListener("input", () => { prefixTouched = true; });
+  // Программа предлагает префикс по названию; пользователь может его исправить.
+  name.addEventListener("change", () => guarded(async () => {
+    if (!prefixTouched && name.value.trim()) {
+      const s = await api("GET", `/api/organizations/suggest-prefix?name=${encodeURIComponent(name.value)}`);
+      if (!prefixTouched) prefix.value = s.prefix; // пока ждали ответ, пользователь мог ввести свой
+    }
+  }));
+  const add = () => guarded(async () => {
+    await api("POST", "/api/organizations", { name: name.value, prefix: prefix.value || null });
+    route();
+  });
+  const rows = items.map(o => {
+    const n = h("input", { value: o.name, size: 40 });
+    const p = h("input", { value: o.prefix, size: 5, maxlength: 3, disabled: o.has_documents,
+      title: o.has_documents ? "Есть документы — префикс изменить нельзя" : "" });
+    const save = () => guarded(async () => {
+      await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value });
+      route();
+    });
+    return h("tr", {}, h("td", {}, n), h("td", {}, p),
+      h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
+      h("td", {}, h("button", { onclick: save }, "Сохранить")));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Организации"),
+    h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПР-000015). " +
+      "Программа предлагает его по названию; после первого документа изменить префикс нельзя."),
+    h("div", { class: "toolbar" }, name, prefix, h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, ""), h("th", {}, "")), rows),
+  );
+}
+
 // ---------- Список документов ----------
 
 async function documentsScreen(params) {
@@ -97,7 +137,7 @@ async function documentsScreen(params) {
   let lastDay = null;
   for (const d of docs) {
     if (d.doc_day !== lastDay) {
-      rows.push(h("tr", { class: "day" }, h("td", { colspan: 8 }, fmtDate(d.doc_day))));
+      rows.push(h("tr", { class: "day" }, h("td", { colspan: 9 }, fmtDate(d.doc_day))));
       lastDay = d.doc_day;
     }
     const moveBtns = type.value ? [] : [
@@ -110,6 +150,7 @@ async function documentsScreen(params) {
       h("td", { class: "num" }, d.day_order),
       h("td", {}, h("a", { href: `#/document/${d.id}` }, `${TYPES[d.doc_type]} ${d.number}`)),
       h("td", {}, d.doc_date.slice(11, 16)),
+      h("td", {}, d.organization),
       h("td", {}, d.warehouse),
       h("td", { class: "num" }, fmtQty(d.quantity)),
       h("td", {}, h("span", { class: d.posted ? "badge" : "badge draft" }, d.posted ? "проведён" : "не проведён")),
@@ -131,8 +172,8 @@ async function documentsScreen(params) {
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
       h("tr", {}, h("th", { class: "num" }, "№ в дне"), h("th", {}, "Документ"), h("th", {}, "Время"),
-        h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 8, class: "muted" }, "Документов нет")),
+        h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 9, class: "muted" }, "Документов нет")),
     ),
   );
 }
@@ -140,14 +181,20 @@ async function documentsScreen(params) {
 // ---------- Форма документа ----------
 
 async function documentScreen(id, newType) {
-  const [products, warehouses] = await Promise.all([api("GET", "/api/products"), api("GET", "/api/warehouses")]);
+  const [products, warehouses, organizations] = await Promise.all(
+    [api("GET", "/api/products"), api("GET", "/api/warehouses"), api("GET", "/api/organizations")]);
   const doc = id ? await api("GET", `/api/documents/${id}`) : {
     doc_type: newType, number: "", doc_date: today() + "T" + new Date().toTimeString().slice(0, 5),
     warehouse_id: warehouses[0] && warehouses[0].id, posted: false, lines: [],
+    organization_id: organizations.length === 1 ? organizations[0].id : null,
   };
 
   const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
+  // Организацию после записи изменить нельзя: от неё зависит номер документа.
+  const org = h("select", { disabled: !!id },
+    organizations.length === 1 ? "" : h("option", { value: "" }, "— организация —"),
+    organizations.map(o => h("option", { value: o.id, selected: o.id === doc.organization_id }, `${o.name} (${o.prefix})`)));
   const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
   const linesBody = h("tbody");
 
@@ -180,7 +227,8 @@ async function documentScreen(id, newType) {
       saved = await api("PUT", `/api/documents/${id}`, body); // проведённый перепроводится сам
       if (andPost && !saved.posted) saved = await api("POST", `/api/documents/${id}/post`);
     } else {
-      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, post: andPost });
+      if (!org.value) throw new Error("Выберите организацию");
+      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, organization_id: Number(org.value), post: andPost });
     }
     location.hash = `#/document/${saved.id}`;
     if (id) route();
@@ -191,7 +239,7 @@ async function documentScreen(id, newType) {
     h("h1", {}, `${TYPES[doc.doc_type]} ${doc.number || "(новый)"} `,
       id ? h("span", { class: doc.posted ? "badge" : "badge draft" }, doc.posted ? "проведён" : "не проведён") : ""),
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
-    h("div", { class: "toolbar" }, field("Номер", number), field("Дата", date), field("Склад", wh)),
+    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), field("Склад", wh)),
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
       h("th", {}, "Количество"), h("th", {}, ""))), linesBody),
     h("div", { class: "toolbar" },
@@ -204,8 +252,8 @@ async function documentScreen(id, newType) {
            h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
       h("button", { onclick: () => history.back() }, "Назад"),
     ),
-    !warehouses.length || !products.length
-      ? h("p", { class: "muted" }, "Сначала заполните справочники «Склады» и «Товары».") : "",
+    !warehouses.length || !products.length || !organizations.length
+      ? h("p", { class: "muted" }, "Сначала заполните справочники «Организации», «Склады» и «Товары».") : "",
   );
 }
 
@@ -256,7 +304,8 @@ async function route() {
       (parts[0] === "document" && a.getAttribute("href") === "#/documents")));
   showError(null);
   try {
-    if (parts[0] === "products") await catalogScreen("products", "Товары")();
+    if (parts[0] === "organizations") await organizationsScreen();
+    else if (parts[0] === "products") await catalogScreen("products", "Товары")();
     else if (parts[0] === "warehouses") await catalogScreen("warehouses", "Склады")();
     else if (parts[0] === "balances") await balancesScreen(params);
     else if (parts[0] === "turnovers") await turnoversScreen(params);
