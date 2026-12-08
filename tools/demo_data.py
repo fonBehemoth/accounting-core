@@ -8,7 +8,7 @@ from datetime import datetime
 
 from core import catalogs, counterparties, db, organizations
 from core import documents as docs
-from core.documents import ISSUE, RECEIPT, Line
+from core.documents import ISSUE, PURCHASE, RECEIPT, SALE, Line
 
 
 def main():
@@ -27,14 +27,15 @@ def main():
     def doc(kind, day, org, wh, lines, post=True):
         return docs.create_document(conn, kind, None, datetime(2026, 12, day, 10, 0), wh,
                                     [Line(p, q) for p, q in lines], post=post, organization_id=org,
-                                    counterparty_id=supplier if kind == RECEIPT else customer)
+                                    counterparty_id={PURCHASE: supplier, SALE: customer}.get(kind))
 
-    doc(RECEIPT, 1, keller, main_wh, [(coffee, 100), (tea, 50), (sugar, 200)])
+    doc(RECEIPT, 1, keller, main_wh, [(coffee, 100), (tea, 50), (sugar, 200)])   # ввод остатков
     doc(RECEIPT, 1, dubois, branch, [(coffee, 20)])
-    doc(ISSUE, 3, keller, main_wh, [(coffee, 30), (sugar, 20)])
-    doc(ISSUE, 5, keller, main_wh, [(tea, 10)])
-    doc(RECEIPT, 5, keller, main_wh, [(coffee, 15)])
-    doc(ISSUE, 7, dubois, branch, [(coffee, 5)], post=False)
+    doc(SALE, 3, keller, main_wh, [(coffee, 30), (sugar, 20)])
+    doc(SALE, 5, keller, main_wh, [(tea, 10)])
+    doc(PURCHASE, 5, keller, main_wh, [(coffee, 15)])
+    doc(ISSUE, 6, keller, main_wh, [(sugar, 2)])                                  # порча
+    doc(SALE, 7, dubois, branch, [(coffee, 5)], post=False)
     print("Демо-данные загружены")
 
 

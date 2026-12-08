@@ -10,7 +10,7 @@ from psycopg_pool import ConnectionPool
 
 from core import db
 from core.catalogs import CatalogError
-from core.counterparties import CounterpartyError, DuplicateCodeError
+from core.counterparties import CounterpartyError, PossibleDuplicateError
 from core.organizations import OrganizationError
 from core.errors import AccountingError, DocumentError, NegativeBalanceError
 
@@ -42,12 +42,11 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
             ],
         })
 
-    @app.exception_handler(DuplicateCodeError)
-    async def duplicate_code(_: Request, exc: DuplicateCodeError):
-        # 409: не ошибка данных, а вопрос пользователю. Повторить с confirm_duplicate_code=true.
+    @app.exception_handler(PossibleDuplicateError)
+    async def possible_duplicate(_: Request, exc: PossibleDuplicateError):
+        # 409: не ошибка данных, а вопрос пользователю. Повторить с confirm_duplicate=true.
         return JSONResponse(status_code=409, content={
-            "error": "duplicate_code", "message": str(exc), "code": exc.code,
-            "existing": [{"id": e["id"], "name": e["name"]} for e in exc.existing]})
+            "error": "possible_duplicate", "message": str(exc), "matches": exc.matches})
 
     @app.exception_handler(AccountingError)
     async def accounting(_: Request, exc: AccountingError):

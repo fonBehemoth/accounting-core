@@ -1,33 +1,42 @@
 """Справочник «Контрагенты» — поставщики и покупатели.
 
 Один справочник для всех ролей: одна и та же фирма может быть и поставщиком, и покупателем.
-Код контрагента (Украина):
+
+Код контрагента обязателен (решение Андрея 08.12.2026). Украина:
 - ЄДРПОУ — 8 цифр, у юридических лиц;
 - РНОКПП (ІПН) — 10 цифр, у ФОП и физических лиц.
-Код необязателен, но если указан — проверяется контрольная цифра.
+Проверяется контрольная цифра.
 
-Повторный код (решение Андрея 08.12.2026): не запрещён, но требует подтверждения.
-Без подтверждения ядро бросает DuplicateCodeError со списком контрагентов, у которых
-этот код уже есть; интерфейс спрашивает «Всё равно создать?» и повторяет запрос
-с allow_duplicate_code=True. Законный пример: один человек как ФОП и как физлицо.
+Защита от дублей (решения Андрея 08.12.2026): если код уже есть у другого контрагента
+или есть контрагент с похожим названием, ядро бросает PossibleDuplicateError со списком
+совпадений. Интерфейс спрашивает «Всё равно сохранить?» и повторяет запрос с
+allow_duplicate=True. Законный пример повтора кода: один человек как ФОП и как физлицо.
 """
 import psycopg
 
 from . import numbering
 from .errors import AccountingError
+from .names import similar
 
 
 class CounterpartyError(AccountingError):
     """Ошибка в данных контрагента."""
 
 
-class DuplicateCodeError(CounterpartyError):
-    """Код уже есть у других контрагентов; нужно подтверждение пользователя."""
+class PossibleDuplicateError(CounterpartyError):
+    """Возможно, такой контрагент уже есть; нужно подтверждение пользователя.
 
-    def __init__(self, code: str, existing: list[dict]):
-        self.code, self.existing = code, existing
-        names = ", ".join(f"«{e['name']}»" for e in existing)
-        super().__init__(f"Код {code} уже есть у контрагента {names}. Всё равно сохранить?")
+    matches: [{"id", "name", "code", "reason": "code" | "name"}]
+    """
+
+    def __init__(self, matches: list[dict]):
+        self.matches = matches
+        lines = []
+        for m in matches:
+            why = f"тот же код {m['code']}" if m["reason"] == "code" else "похожее название"
+            lines.append(f"«{m['name']}» (код {m['code']}) — {why}")
+        super().__init__("Возможно, этот контрагент уже есть:\n" + "\n".join(lines)
+                         + "\nВсё равно сохранить?")
 
 
 # --- Проверка кодов (Украина) ---------------------------------------------------------
@@ -48,11 +57,11 @@ def rnokpp_check_digit(first9: str) -> int:
     return sum(w * int(d) for w, d in zip(weights, first9)) % 11 % 10
 
 
-def validate_code(conn, code: str | None) -> str | None:
-    """Проверяет код контрагента по правилам страны установки. Пусто — None."""
+def validate_code(conn, code: str | None) -> str:
+    """Проверяет код контрагента по правилам страны установки. Код обязателен."""
     value = (code or "").strip().replace(" ", "")
     if not value:
-        return None
+        raise CounterpartyError("Укажите код контрагента: ЄДРПОУ (8 цифр) или РНОКПП (10 цифр)")
     if numbering.country(conn) != "UA":
         raise CounterpartyError("Проверка кодов контрагентов для этой страны пока не настроена")
     if not value.isdigit() or len(value) not in (8, 10):
@@ -66,33 +75,46 @@ def validate_code(conn, code: str | None) -> str | None:
 
 # --- Справочник -------------------------------------------------------------------------
 
-def create_counterparty(conn: psycopg.Connection, name: str, code: str | None = None,
-                        allow_duplicate_code: bool = False) -> int:
+def create_counterparty(conn: psycopg.Connection, name: str, code: str | None,
+                        allow_duplicate: bool = False) -> int:
     name, code = _clean_name(name), validate_code(conn, code)
     with conn.transaction():
-        _check_duplicate(conn, code, None, allow_duplicate_code)
+        _check_duplicates(conn, name, code, None, allow_duplicate)
         return conn.execute(
             "INSERT INTO catalog_counterparty (name, code) VALUES (%s, %s) RETURNING id", (name, code)
         ).fetchone()["id"]
 
 
 def update_counterparty(conn, counterparty_id: int, name: str, code: str | None,
-                        allow_duplicate_code: bool = False) -> None:
+                        allow_duplicate: bool = False) -> None:
     name, code = _clean_name(name), validate_code(conn, code)
     with conn.transaction():
-        _check_duplicate(conn, code, counterparty_id, allow_duplicate_code)
-        cur = conn.execute("UPDATE catalog_counterparty SET name = %s, code = %s WHERE id = %s",
-                           (name, code, counterparty_id))
-        if cur.rowcount == 0:
-            raise CounterpartyError(f"Контрагент {counterparty_id} не найден")
+        current = get_counterparty(conn, counterparty_id)
+        # Спрашиваем только о том, что изменилось: старые совпадения пользователь уже подтвердил.
+        check_name = name if name.lower() != current["name"].strip().lower() else None
+        check_code = code if code != current["code"] else None
+        _check_duplicates(conn, check_name, check_code, counterparty_id, allow_duplicate)
+        conn.execute("UPDATE catalog_counterparty SET name = %s, code = %s WHERE id = %s",
+                     (name, code, counterparty_id))
 
 
-def find_by_code(conn, code: str, exclude_id: int | None = None) -> list[dict]:
-    return conn.execute(
-        "SELECT id, name, code FROM catalog_counterparty WHERE code = %s AND id IS DISTINCT FROM %s "
-        "ORDER BY name",
-        (code, exclude_id),
-    ).fetchall()
+def find_possible_duplicates(conn, name: str | None, code: str | None,
+                             exclude_id: int | None = None) -> list[dict]:
+    """Контрагенты с тем же кодом или похожим названием."""
+    matches, seen = [], set()
+    if code:
+        for r in conn.execute(
+            "SELECT id, name, code FROM catalog_counterparty WHERE code = %s AND id IS DISTINCT FROM %s "
+            "ORDER BY name", (code, exclude_id)).fetchall():
+            matches.append({**r, "reason": "code"})
+            seen.add(r["id"])
+    if name:
+        for r in conn.execute(
+            "SELECT id, name, code FROM catalog_counterparty WHERE id IS DISTINCT FROM %s ORDER BY name",
+            (exclude_id,)).fetchall():
+            if r["id"] not in seen and similar(name, r["name"]):
+                matches.append({**r, "reason": "name"})
+    return matches
 
 
 def list_counterparties(conn) -> list[dict]:
@@ -114,11 +136,12 @@ def _clean_name(name: str) -> str:
     return name
 
 
-def _check_duplicate(conn, code: str | None, own_id: int | None, allowed: bool) -> None:
-    if code is None:
+def _check_duplicates(conn, name: str | None, code: str | None, own_id: int | None,
+                      allowed: bool) -> None:
+    if allowed or (name is None and code is None):
         return
-    # Двое одновременно вводят один код без подтверждения — второй увидит первого.
-    conn.execute("SELECT pg_advisory_xact_lock(3, hashtext(%s))", (code,))
-    existing = find_by_code(conn, code, own_id)
-    if existing and not allowed:
-        raise DuplicateCodeError(code, existing)
+    # Двое одновременно вводят одного контрагента — второй увидит первого.
+    conn.execute("SELECT pg_advisory_xact_lock(3, 0)")
+    matches = find_possible_duplicates(conn, name, code, own_id)
+    if matches:
+        raise PossibleDuplicateError(matches)

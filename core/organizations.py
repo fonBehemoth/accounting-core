@@ -5,23 +5,16 @@
 - префикс проверяется (алфавит страны, длина, только буквы) и должен быть уникальным;
 - после первого документа организации префикс изменить нельзя.
 """
-import re
-
 import psycopg
 
 from . import numbering
+from .names import words as _name_words
 from .errors import AccountingError
 
 
 class OrganizationError(AccountingError):
     """Ошибка в данных организации."""
 
-
-# Организационно-правовые формы — не участвуют в подборе префикса.
-_LEGAL_FORMS = {
-    "ТОВ", "ФОП", "ПП", "ПАТ", "ПРАТ", "АТ", "ДП", "КП", "ТЗОВ", "СПД", "ООО", "ИП", "ЧП", "ОАО", "ЗАО",
-    "LLC", "LTD", "GMBH", "AG", "SA", "SAS", "SARL", "SRL", "BV", "NV", "INC", "CORP", "CO", "PLC", "OY", "AB",
-}
 
 # Латиница -> украинская кириллица (для подбора префикса по латинскому названию).
 _LAT_TO_UA = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "АБКДЕФГХІЙКЛМНОПКРСТУВВКИЗ"))
@@ -40,8 +33,7 @@ def _to_alphabet(text: str, alphabet: str) -> str:
 
 
 def _candidates(name: str, alphabet: str):
-    words = [w for w in re.split(r"[^\w]+", name.upper()) if w and w not in _LEGAL_FORMS]
-    words = [_to_alphabet(w, alphabet) for w in words]
+    words = [_to_alphabet(w, alphabet) for w in _name_words(name)]
     words = [w for w in words if w]
     if not words:
         return

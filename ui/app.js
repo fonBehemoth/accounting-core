@@ -1,7 +1,12 @@
 // Черновые экраны. Работают только через API (/api/...), учётной логики здесь нет.
 "use strict";
 
-const TYPES = { receipt: "Приход товаров", issue: "Расход товаров" };
+const TYPES = {
+  purchase: "Поступление товаров", sale: "Реализация товаров",
+  receipt: "Оприходование товаров", issue: "Списание товаров",
+};
+// В поступлении и реализации контрагент обязателен; в оприходовании и списании его нет.
+const COUNTERPARTY_LABEL = { purchase: "Поставщик", sale: "Покупатель" };
 const app = document.getElementById("app");
 const errorBox = document.getElementById("error");
 
@@ -128,7 +133,7 @@ async function counterpartiesScreen() {
   const withConfirm = async (send) => {
     try { await send(false); }
     catch (e) {
-      if (!(e.data && e.data.error === "duplicate_code")) throw e;
+      if (!(e.data && e.data.error === "possible_duplicate")) throw e;
       if (!window.confirm(e.message)) return false;
       await send(true);
     }
@@ -136,22 +141,22 @@ async function counterpartiesScreen() {
   };
   const add = () => guarded(async () => {
     if (await withConfirm(confirm => api("POST", "/api/counterparties",
-      { name: name.value, code: code.value || null, confirm_duplicate_code: confirm }))) route();
+      { name: name.value, code: code.value || null, confirm_duplicate: confirm }))) route();
   });
   const rows = items.map(c => {
     const n = h("input", { value: c.name, size: 40 });
     const k = h("input", { value: c.code || "", size: 14, maxlength: 12 });
     const save = () => guarded(async () => {
       if (await withConfirm(confirm => api("PUT", `/api/counterparties/${c.id}`,
-        { name: n.value, code: k.value || null, confirm_duplicate_code: confirm }))) route();
+        { name: n.value, code: k.value || null, confirm_duplicate: confirm }))) route();
     });
     return h("tr", {}, h("td", {}, n), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
   });
   app.replaceChildren(
     h("h1", {}, "Контрагенты"),
     h("p", { class: "muted" }, "Поставщики и покупатели. Код: ЄДРПОУ (8 цифр) для юридических лиц или РНОКПП (10 цифр) " +
-      "для ФОП и физических лиц; необязателен, при вводе проверяется. Если код уже есть у другого контрагента, " +
-      "программа спросит подтверждение."),
+      "для ФОП и физических лиц; обязателен и проверяется. Если код уже есть у другого контрагента " +
+      "или есть похожее название, программа спросит подтверждение."),
     h("div", { class: "toolbar" }, name, code, h("button", { class: "primary", onclick: add }, "Добавить")),
     h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Код"), h("th", {}, "")),
       rows.length ? rows : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Контрагентов нет"))),
@@ -210,8 +215,10 @@ async function documentsScreen(params) {
     h("div", { class: "toolbar" },
       field("С", start), field("По", end), field("Вид", type),
       h("button", { onclick: reload }, "Показать"),
-      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/receipt" }, "+ Приход"),
-      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/issue" }, "+ Расход"),
+      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/purchase" }, "+ Поступление"),
+      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/sale" }, "+ Реализация"),
+      h("button", { onclick: () => location.hash = "#/document/new/receipt" }, "+ Оприходование"),
+      h("button", { onclick: () => location.hash = "#/document/new/issue" }, "+ Списание"),
     ),
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
@@ -240,10 +247,9 @@ async function documentScreen(id, newType) {
   const org = h("select", { disabled: !!id },
     organizations.length === 1 ? "" : h("option", { value: "" }, "— организация —"),
     organizations.map(o => h("option", { value: o.id, selected: o.id === doc.organization_id }, `${o.name} (${o.prefix})`)));
-  const cp = h("select", {}, h("option", { value: "" }, "— не указан —"),
-    counterparties.map(c => h("option", { value: c.id, selected: c.id === doc.counterparty_id },
-      c.code ? `${c.name} (${c.code})` : c.name)));
-  const cpLabel = doc.doc_type === "receipt" ? "Поставщик" : "Покупатель";
+  const cpLabel = COUNTERPARTY_LABEL[doc.doc_type];
+  const cp = h("select", {}, h("option", { value: "" }, `— ${cpLabel ? cpLabel.toLowerCase() : ""} —`),
+    counterparties.map(c => h("option", { value: c.id, selected: c.id === doc.counterparty_id }, `${c.name} (${c.code})`)));
   const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
   const linesBody = h("tbody");
 
@@ -266,8 +272,12 @@ async function documentScreen(id, newType) {
     if (lines.some(l => !l.product_id || !(Number(l.quantity) > 0))) {
       throw new Error("В каждой строке выберите товар и укажите количество больше нуля");
     }
-    return { doc_date: date.value, warehouse_id: Number(wh.value), lines,
-             counterparty_id: cp.value ? Number(cp.value) : null };
+    const body = { doc_date: date.value, warehouse_id: Number(wh.value), lines };
+    if (cpLabel) {
+      if (!cp.value) throw new Error(`Укажите: ${cpLabel.toLowerCase()}`);
+      body.counterparty_id = Number(cp.value);
+    }
+    return body;
   };
 
   const save = (andPost) => guarded(async () => {
@@ -289,7 +299,7 @@ async function documentScreen(id, newType) {
     h("h1", {}, `${TYPES[doc.doc_type]} ${doc.number || "(новый)"} `,
       id ? h("span", { class: doc.posted ? "badge" : "badge draft" }, doc.posted ? "проведён" : "не проведён") : ""),
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
-    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), field(cpLabel, cp), field("Склад", wh)),
+    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), cpLabel ? field(cpLabel, cp) : "", field("Склад", wh)),
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
       h("th", {}, "Количество"), h("th", {}, ""))), linesBody),
     h("div", { class: "toolbar" },

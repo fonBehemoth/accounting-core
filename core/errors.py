@@ -15,7 +15,8 @@ class NegativeBalanceError(AccountingError):
         # shortages: по одной записи на пару склад+товар — первый документ, после которого
         # остаток ушёл бы в минус: organization, warehouse, product, period, balance, doc_type, number, day_order
         self.shortages = shortages
-        names = {"receipt": "Приход", "issue": "Расход"}
+        names = {"purchase": "Поступление", "sale": "Реализация",
+                 "receipt": "Оприходование", "issue": "Списание"}
         lines = [
             f"Организация «{s['organization']}», склад «{s['warehouse']}», товар «{s['product']}»: после документа "
             f"«{names.get(s['doc_type'], s['doc_type'])} {s['number']}» "

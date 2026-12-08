@@ -28,14 +28,14 @@ class Organization(BaseModel):
 
 class CounterpartyIn(BaseModel):
     name: str
-    code: str | None = None  # ЄДРПОУ (8 цифр) или РНОКПП (10 цифр)
-    confirm_duplicate_code: bool = False  # пользователь подтвердил повторный код
+    code: str | None = None  # ЄДРПОУ (8 цифр) или РНОКПП (10 цифр), обязателен
+    confirm_duplicate: bool = False  # пользователь подтвердил: это не дубль
 
 
 class Counterparty(BaseModel):
     id: int
     name: str
-    code: str | None
+    code: str
 
 
 class PrefixSuggestion(BaseModel):
@@ -48,7 +48,7 @@ class LineIn(BaseModel):
 
 
 class DocumentIn(BaseModel):
-    doc_type: Literal["receipt", "issue"]
+    doc_type: Literal["purchase", "sale", "receipt", "issue"]
     organization_id: int | None = None  # можно не указывать, если организация одна
     counterparty_id: int | None = None  # поставщик / покупатель
     doc_date: datetime

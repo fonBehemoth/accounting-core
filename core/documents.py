@@ -25,8 +25,14 @@ import psycopg
 from . import numbering, register
 from .errors import DocumentError
 
-RECEIPT = "receipt"  # Приход товаров
-ISSUE = "issue"      # Расход товаров
+PURCHASE = "purchase"  # Поступление товаров (от поставщика), контрагент обязателен
+SALE = "sale"          # Реализация товаров (покупателю), контрагент обязателен
+RECEIPT = "receipt"    # Оприходование товаров (ввод остатков, излишки), без контрагента
+ISSUE = "issue"        # Списание товаров (недостача, порча), без контрагента
+
+# Какие виды документов увеличивают остаток, а какие уменьшают.
+_INCOMING = {PURCHASE, RECEIPT}
+_WITH_COUNTERPARTY = {PURCHASE, SALE}
 
 
 _UNSET = object()  # «не менять» для необязательных полей при изменении документа
@@ -38,7 +44,16 @@ class Line:
     quantity: Decimal | int | str
 
 
-DOC_TYPES = {RECEIPT: "Приход товаров", ISSUE: "Расход товаров"}
+DOC_TYPES = {PURCHASE: "Поступление товаров", SALE: "Реализация товаров",
+             RECEIPT: "Оприходование товаров", ISSUE: "Списание товаров"}
+
+
+def _check_counterparty(doc_type: str, counterparty_id: int | None) -> None:
+    if doc_type in _WITH_COUNTERPARTY and counterparty_id is None:
+        role = "поставщика" if doc_type == PURCHASE else "покупателя"
+        raise DocumentError(f"Укажите {role}: в документе «{DOC_TYPES[doc_type]}» контрагент обязателен")
+    if doc_type not in _WITH_COUNTERPARTY and counterparty_id is not None:
+        raise DocumentError(f"В документе «{DOC_TYPES[doc_type]}» контрагент не указывается")
 
 
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
@@ -47,13 +62,15 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
     """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
-    counterparty_id — поставщик (для прихода) или покупатель (для расхода), необязателен.
+    counterparty_id — поставщик (поступление) или покупатель (реализация); в этих видах обязателен,
+    в оприходовании и списании не указывается.
     Организацию документа после создания изменить нельзя: от неё зависит номер.
     Явный номер (number) — только для служебного использования, например переноса
     документов из другой программы с их старыми номерами. Пользователь номер не вводит.
     """
     if doc_type not in DOC_TYPES:
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
+    _check_counterparty(doc_type, counterparty_id)
     with conn.transaction():
         register.lock_days(conn, [doc_date.date()])
         org = _organization(conn, organization_id)
@@ -105,6 +122,7 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                 (old_day, doc["day_order"]),
             )
         if counterparty_id is not _UNSET:  # None — очистить
+            _check_counterparty(doc["doc_type"], counterparty_id)
             conn.execute("UPDATE document SET counterparty_id = %s WHERE id = %s", (counterparty_id, doc_id))
         if lines is not None:
             conn.execute("DELETE FROM document_line WHERE document_id = %s", (doc_id,))
@@ -258,7 +276,7 @@ def _write_lines(conn, doc_id: int, lines: list[Line]) -> None:
 def _post(conn, doc_id: int) -> None:
     """Обработка проведения: строки документа -> движения регистра."""
     doc = get_document(conn, doc_id)
-    kind = register.RECEIPT if doc["doc_type"] == RECEIPT else register.EXPENSE
+    kind = register.RECEIPT if doc["doc_type"] in _INCOMING else register.EXPENSE
     movements = [
         register.Movement(kind, doc["doc_day"], doc["organization_id"], doc["warehouse_id"],
                           ln["product_id"], ln["quantity"])

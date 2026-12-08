@@ -208,7 +208,7 @@ def test_issue_over_balance_is_rejected_and_nothing_is_written(conn, data):
         issue(conn, data, "I-1", 2, 11)
     msg = str(e.value)
     assert "Coffee beans 1 kg" in msg and "Main warehouse" in msg
-    assert "Расход I-1" in msg and "02.12.2026" in msg
+    assert "Списание I-1" in msg and "02.12.2026" in msg
     assert e.value.shortages[0]["balance"] == -1
     assert conn.execute("SELECT count(*) AS n FROM document WHERE number = 'I-1'").fetchone()["n"] == 0
     assert bal(conn, data) == 10
@@ -248,7 +248,7 @@ def test_backdated_issue_names_the_later_document_that_suffers(conn, data):
         issue(conn, data, "I-1", 10, 3)
     s = e.value.shortages[0]
     assert (s["number"], s["period"], s["balance"]) == ("I-2", day(20), -1)
-    assert "Расход I-2" in str(e.value)
+    assert "Списание I-2" in str(e.value)
     assert bal(conn, data) == 2
 
 
@@ -482,7 +482,7 @@ def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
         docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 1)],
                              post=True, organization_id=other)
     s = e.value.shortages[0]
-    assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-РС-000001"
+    assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-СП-000001"
     assert "Организация «Dubois Trade»" in str(e.value)
 
     docs.create_document(conn, RECEIPT, None, d(2), data["main"], [Line(data["coffee"], 4)],

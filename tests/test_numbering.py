@@ -28,21 +28,21 @@ def test_unknown_country_is_rejected(conn):
 def test_init_schema_keeps_existing_data_and_country(conn, data):
     assert db.init_schema(conn, country="UA") is False
     assert numbering.country(conn) == "UA"
-    assert new(conn, data) == "КЛ-ПР-000001"
+    assert new(conn, data) == "КЛ-ОП-000001"
 
 
 def test_numbers_have_type_prefix_and_separate_sequences(conn, data):
-    assert [new(conn, data) for _ in range(3)] == ["КЛ-ПР-000001", "КЛ-ПР-000002", "КЛ-ПР-000003"]
-    assert new(conn, data, ISSUE) == "КЛ-РС-000001"
-    assert new(conn, data) == "КЛ-ПР-000004"
+    assert [new(conn, data) for _ in range(3)] == ["КЛ-ОП-000001", "КЛ-ОП-000002", "КЛ-ОП-000003"]
+    assert new(conn, data, ISSUE) == "КЛ-СП-000001"
+    assert new(conn, data) == "КЛ-ОП-000004"
 
 
 def test_each_organization_has_own_sequence(conn, data):
     other = organizations.create_organization(conn, "Dubois Trade")  # ДТ
-    assert new(conn, data, org=data["org"]) == "КЛ-ПР-000001"
-    assert new(conn, data, org=other) == "ДТ-ПР-000001"
-    assert new(conn, data, org=other) == "ДТ-ПР-000002"
-    assert new(conn, data, org=data["org"]) == "КЛ-ПР-000002"
+    assert new(conn, data, org=data["org"]) == "КЛ-ОП-000001"
+    assert new(conn, data, org=other) == "ДТ-ОП-000001"
+    assert new(conn, data, org=other) == "ДТ-ОП-000002"
+    assert new(conn, data, org=data["org"]) == "КЛ-ОП-000002"
 
 
 def test_organization_is_required_when_several(conn, data):
@@ -53,9 +53,9 @@ def test_organization_is_required_when_several(conn, data):
 
 def test_imported_numbers_do_not_break_sequence(conn, data):
     """Перенос из другой программы: старые номера сохраняются, нумерация продолжается."""
-    assert new(conn, data, number="КЛ-ПР-000120") == "КЛ-ПР-000120"
+    assert new(conn, data, number="КЛ-ОП-000120") == "КЛ-ОП-000120"
     assert new(conn, data, number="BAS-77") == "BAS-77"
-    assert new(conn, data) == "КЛ-ПР-000121"
+    assert new(conn, data) == "КЛ-ОП-000121"
 
 
 def test_parallel_creation_gets_unique_numbers(conn, other_conn, data):
@@ -76,7 +76,7 @@ def test_parallel_creation_gets_unique_numbers(conn, other_conn, data):
     for t in threads:
         t.join()
     assert failures == []
-    assert sorted(got) == [f"КЛ-ПР-{n:06d}" for n in range(1, 21)]
+    assert sorted(got) == [f"КЛ-ОП-{n:06d}" for n in range(1, 21)]
 
 
 @pytest.mark.parametrize("value, expected", [("кл", "КЛ"), (" ДБ ", "ДБ"), ("ЇЖА", "ЇЖА")])
@@ -101,8 +101,8 @@ def test_invalid_prefixes(conn, value, message):
 
 
 def test_imported_number_after_counter_started(conn, data):
-    assert new(conn, data) == "КЛ-ПР-000001"
-    new(conn, data, number="КЛ-ПР-000050")
-    assert new(conn, data) == "КЛ-ПР-000051"
-    new(conn, data, number="КЛ-ПР-000010")  # меньший номер счётчик не уменьшает
-    assert new(conn, data) == "КЛ-ПР-000052"
+    assert new(conn, data) == "КЛ-ОП-000001"
+    new(conn, data, number="КЛ-ОП-000050")
+    assert new(conn, data) == "КЛ-ОП-000051"
+    new(conn, data, number="КЛ-ОП-000010")  # меньший номер счётчик не уменьшает
+    assert new(conn, data) == "КЛ-ОП-000052"

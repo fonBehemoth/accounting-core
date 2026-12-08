@@ -2,8 +2,10 @@ import pytest
 
 from core import counterparties as cps
 from core import documents as docs
-from core.counterparties import CounterpartyError, DuplicateCodeError
-from core.documents import RECEIPT, Line
+from core.counterparties import CounterpartyError, PossibleDuplicateError
+from core.documents import ISSUE, PURCHASE, RECEIPT, SALE, Line
+from core.errors import DocumentError
+from core.names import similar
 from tests.conftest import d
 
 
@@ -18,52 +20,114 @@ def test_valid_codes(conn, code):
     ("123", "8 цифр"),
     ("12345678901", "8 цифр"),
     ("1436057A", "8 цифр"),
+    ("", "Укажите код"),
+    (None, "Укажите код"),
 ])
 def test_invalid_codes(conn, code, message):
     with pytest.raises(CounterpartyError, match=message):
         cps.validate_code(conn, code)
 
 
-def test_empty_code_is_allowed_and_not_unique(conn):
-    a = cps.create_counterparty(conn, "Daniel Keller", None)
-    b = cps.create_counterparty(conn, "Clara Dubois", "  ")
-    assert cps.get_counterparty(conn, a)["code"] is None and cps.get_counterparty(conn, b)["code"] is None
+def test_code_is_required(conn):
+    with pytest.raises(CounterpartyError, match="Укажите код"):
+        cps.create_counterparty(conn, "Daniel Keller", None)
+
+
+# --- Похожие названия --------------------------------------------------------------------
+
+@pytest.mark.parametrize("a, b, expected", [
+    ("Keller Logistics", "Keller Logistics LLC", True),     # правовая форма
+    ("ТОВ «Альфа Трейд»", "Альфа Трейд", True),             # кавычки и ТОВ
+    ("Keller Logistics", "keller logistics", True),         # регистр
+    ("Keller Logistics", "Keller Logistik", True),          # опечатка
+    ("Keller Logistics", "Dubois Trade", False),
+    ("Keller Logistics", "Keller Packaging", False),
+    ("ФОП Daniel Keller", "Daniel Keller", True),
+])
+def test_similar_names(a, b, expected):
+    assert similar(a, b) is expected
 
 
 def test_duplicate_code_requires_confirmation(conn):
     first = cps.create_counterparty(conn, "Daniel Keller (FOP)", "1759013776")
-    with pytest.raises(DuplicateCodeError) as e:
-        cps.create_counterparty(conn, "Daniel Keller", "1759013776")
-    assert [x["name"] for x in e.value.existing] == ["Daniel Keller (FOP)"]
+    with pytest.raises(PossibleDuplicateError) as e:
+        cps.create_counterparty(conn, "Private person D.K.", "1759013776")
+    assert [(m["name"], m["reason"]) for m in e.value.matches] == [("Daniel Keller (FOP)", "code")]
     assert "Всё равно сохранить?" in str(e.value)
     assert len(cps.list_counterparties(conn)) == 1  # без подтверждения ничего не создано
+    second = cps.create_counterparty(conn, "Private person D.K.", "1759013776", allow_duplicate=True)
+    assert {c["id"] for c in cps.list_counterparties(conn)} == {first, second}
 
-    second = cps.create_counterparty(conn, "Daniel Keller", "1759013776", allow_duplicate_code=True)
-    assert {c["id"] for c in cps.find_by_code(conn, "1759013776")} == {first, second}
 
-
-def test_update_with_duplicate_code_requires_confirmation(conn):
+def test_similar_name_requires_confirmation(conn):
     cps.create_counterparty(conn, "Keller Logistics", "14360570")
-    other = cps.create_counterparty(conn, "Other", "00032129")
-    with pytest.raises(DuplicateCodeError):
-        cps.update_counterparty(conn, other, "Other", "14360570")
+    with pytest.raises(PossibleDuplicateError) as e:
+        cps.create_counterparty(conn, "Keller Logistics LLC", "00032129")
+    assert e.value.matches[0]["reason"] == "name" and "похожее название" in str(e.value)
+    cps.create_counterparty(conn, "Keller Logistics LLC", "00032129", allow_duplicate=True)
+    cps.create_counterparty(conn, "Dubois Trade", "1759013776")  # непохожее — без вопросов
+
+
+def test_code_and_name_match_reported_once(conn):
+    cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    with pytest.raises(PossibleDuplicateError) as e:
+        cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    assert [m["reason"] for m in e.value.matches] == ["code"]
+
+
+def test_update_asks_only_about_changes(conn):
+    cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    other = cps.create_counterparty(conn, "Keller Logistics LLC", "00032129", allow_duplicate=True)
+    cps.update_counterparty(conn, other, "Keller Logistics LLC", "00032129")  # ничего не поменяли — без вопросов
+    with pytest.raises(PossibleDuplicateError):
+        cps.update_counterparty(conn, other, "Keller Logistics LLC", "14360570")  # новый повтор кода
     assert cps.get_counterparty(conn, other)["code"] == "00032129"
-    cps.update_counterparty(conn, other, "Other", "14360570", allow_duplicate_code=True)
+    cps.update_counterparty(conn, other, "Keller Logistics LLC", "14360570", allow_duplicate=True)
     assert cps.get_counterparty(conn, other)["code"] == "14360570"
 
 
-def test_saving_own_code_again_is_not_a_duplicate(conn):
-    c = cps.create_counterparty(conn, "Keller Logistics", "14360570")
-    cps.update_counterparty(conn, c, "Keller Logistics LLC", "14360570")
-    assert cps.get_counterparty(conn, c)["name"] == "Keller Logistics LLC"
+# --- Контрагент в документах ---------------------------------------------------------------
 
-
-def test_document_counterparty_set_change_clear(conn, data):
-    sup = cps.create_counterparty(conn, "Dubois Supplies")
-    doc = docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 1)],
+def test_counterparty_required_in_purchase_and_sale(conn, data):
+    sup = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
+    for kind in (PURCHASE, SALE):
+        with pytest.raises(DocumentError, match="обязателен"):
+            docs.create_document(conn, kind, None, d(1), data["main"], [Line(data["coffee"], 1)])
+    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5)],
                                post=True, counterparty_id=sup)
-    assert docs.get_document(conn, doc)["counterparty_id"] == sup
+    assert docs.get_document(conn, doc)["number"] == "КЛ-ПН-000001"
+    sale = docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 2)],
+                                post=True, counterparty_id=sup)
+    assert docs.get_document(conn, sale)["number"] == "КЛ-ВН-000001"
+    with pytest.raises(DocumentError, match="обязателен"):
+        docs.update_document(conn, doc, counterparty_id=None)
+
+
+def test_counterparty_not_allowed_in_stock_in_and_write_off(conn, data):
+    sup = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
+    for kind in (RECEIPT, ISSUE):
+        with pytest.raises(DocumentError, match="не указывается"):
+            docs.create_document(conn, kind, None, d(1), data["main"], [Line(data["coffee"], 1)],
+                                 counterparty_id=sup)
+
+
+def test_counterparty_can_change_in_posted_document(conn, data):
+    a = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
+    b = cps.create_counterparty(conn, "Keller Import", "00032129")
+    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 1)],
+                               post=True, counterparty_id=a)
     docs.update_document(conn, doc, lines=[Line(data["coffee"], 2)])  # контрагент не меняется
-    assert docs.get_document(conn, doc)["counterparty_id"] == sup
-    docs.update_document(conn, doc, counterparty_id=None)
-    assert docs.get_document(conn, doc)["counterparty_id"] is None
+    assert docs.get_document(conn, doc)["counterparty_id"] == a
+    docs.update_document(conn, doc, counterparty_id=b)
+    got = docs.get_document(conn, doc)
+    assert got["counterparty_id"] == b and got["posted"] is True
+
+
+def test_purchase_and_sale_move_stock(conn, data):
+    sup = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
+    from core import register as reg
+    docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5)],
+                         post=True, counterparty_id=sup)
+    docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 3)],
+                         post=True, counterparty_id=sup)
+    assert reg.balance(conn, data["main"], data["coffee"]) == 2

@@ -26,25 +26,29 @@ CREATE TABLE catalog_organization (
 );
 
 -- Справочник «Контрагенты»: поставщики и покупатели (один справочник для всех ролей).
--- code — ЄДРПОУ (8 цифр, юридические лица) или РНОКПП (10 цифр, ФОП и физлица); необязателен.
+-- code — ЄДРПОУ (8 цифр, юридические лица) или РНОКПП (10 цифр, ФОП и физлица); обязателен.
 CREATE TABLE catalog_counterparty (
     id          bigserial PRIMARY KEY,
     name        varchar(150) NOT NULL,
-    code        varchar(10),
+    code        varchar(10)  NOT NULL,
     deletion_mark boolean NOT NULL DEFAULT false
 );
 -- Код не уникален: повтор допускается только с подтверждением пользователя (проверяет ядро).
-CREATE INDEX catalog_counterparty_code ON catalog_counterparty (code) WHERE code IS NOT NULL;
+CREATE INDEX catalog_counterparty_code ON catalog_counterparty (code);
 
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
 -- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).
 -- Время в doc_date и внутренний id порядок не определяют.
 CREATE TABLE document (
     id          bigserial PRIMARY KEY,
-    doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('receipt', 'issue')),
+    -- purchase — поступление от поставщика, sale — реализация покупателю (контрагент обязателен);
+    -- receipt — оприходование, issue — списание (без контрагента).
+    doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('purchase', 'sale', 'receipt', 'issue')),
     number      varchar(30) NOT NULL,
     organization_id bigint  NOT NULL REFERENCES catalog_organization(id),
     counterparty_id bigint  REFERENCES catalog_counterparty(id),  -- поставщик / покупатель
+    CONSTRAINT document_counterparty_by_type CHECK (
+        (doc_type IN ('purchase', 'sale')) = (counterparty_id IS NOT NULL)),
     doc_date    timestamp   NOT NULL,
     doc_day     date        GENERATED ALWAYS AS (doc_date::date) STORED,
     day_order   integer     NOT NULL CHECK (day_order > 0),
