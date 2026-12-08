@@ -26,15 +26,18 @@ CREATE TABLE catalog_organization (
 );
 
 -- Справочник «Контрагенты»: поставщики и покупатели (один справочник для всех ролей).
--- code — ЄДРПОУ (8 цифр, юридические лица) или РНОКПП (10 цифр, ФОП и физлица); обязателен.
+-- country — страна регистрации (ISO 3166-1, две латинские буквы).
+-- code — обязателен. Резидент страны установки (Украина): ЄДРПОУ (8 цифр) или РНОКПП (10 цифр)
+-- с проверкой контрольной цифры. Иностранец: налоговый номер своей страны, без такой проверки.
 CREATE TABLE catalog_counterparty (
     id          bigserial PRIMARY KEY,
     name        varchar(150) NOT NULL,
-    code        varchar(10)  NOT NULL,
+    country     char(2)      NOT NULL,
+    code        varchar(20)  NOT NULL,
     deletion_mark boolean NOT NULL DEFAULT false
 );
 -- Код не уникален: повтор допускается только с подтверждением пользователя (проверяет ядро).
-CREATE INDEX catalog_counterparty_code ON catalog_counterparty (code);
+CREATE INDEX catalog_counterparty_code ON catalog_counterparty (country, code);
 
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
 -- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).

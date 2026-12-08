@@ -165,3 +165,11 @@ def test_counterparties_api_and_document_counterparty(client, ids):
     # Изменение без поля контрагента его не трогает; очистить в поступлении нельзя.
     assert client.put(f"/api/documents/{d['id']}", json={"doc_date": "2026-12-01T12:00"}).json()["counterparty_id"] == cid
     assert client.put(f"/api/documents/{d['id']}", json={"counterparty_id": None}).status_code == 400
+
+
+def test_foreign_counterparty_api(client):
+    assert {"code": "PL", "name": "Польша"} in client.get("/api/counterparties/countries").json()
+    r = client.post("/api/counterparties", json={"name": "Keller Sp. z o.o.", "country": "PL", "code": "PL5260250274"})
+    assert r.status_code == 201 and r.json()["country"] == "PL"
+    ua = client.post("/api/counterparties", json={"name": "Dubois Ukraine", "code": "14360570"}).json()
+    assert ua["country"] == "UA"

@@ -28,14 +28,21 @@ class Organization(BaseModel):
 
 class CounterpartyIn(BaseModel):
     name: str
-    code: str | None = None  # ЄДРПОУ (8 цифр) или РНОКПП (10 цифр), обязателен
+    country: str | None = None  # страна регистрации (UA, PL, DE...); пусто — страна установки
+    code: str | None = None  # Украина: ЄДРПОУ / РНОКПП; иностранец: налоговый номер; обязателен
     confirm_duplicate: bool = False  # пользователь подтвердил: это не дубль
 
 
 class Counterparty(BaseModel):
     id: int
     name: str
+    country: str
     code: str
+
+
+class Country(BaseModel):
+    code: str
+    name: str
 
 
 class PrefixSuggestion(BaseModel):

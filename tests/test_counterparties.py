@@ -131,3 +131,47 @@ def test_purchase_and_sale_move_stock(conn, data):
     docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 3)],
                          post=True, counterparty_id=sup)
     assert reg.balance(conn, data["main"], data["coffee"]) == 2
+
+
+# --- Иностранные контрагенты --------------------------------------------------------------
+
+def test_default_country_is_installation_country(conn):
+    c = cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    assert cps.get_counterparty(conn, c)["country"] == "UA"
+
+
+def test_foreign_counterparty_with_own_tax_number(conn):
+    c = cps.create_counterparty(conn, "Keller Logistik GmbH", "de 123 456 789", country="de")
+    got = cps.get_counterparty(conn, c)
+    assert (got["country"], got["code"]) == ("DE", "DE123456789")
+
+
+@pytest.mark.parametrize("code, message", [
+    ("", "налоговый номер"),
+    ("X", "2–20"),
+    ("DE-123", "2–20"),
+    ("ДЕ123", "2–20"),
+])
+def test_foreign_code_validation(conn, code, message):
+    with pytest.raises(CounterpartyError, match=message):
+        cps.create_counterparty(conn, "Dubois SARL", code, country="FR")
+
+
+def test_unknown_country(conn):
+    with pytest.raises(CounterpartyError, match="не найдена"):
+        cps.create_counterparty(conn, "Somewhere Ltd", "123", country="XX")
+
+
+def test_same_code_in_different_countries_is_not_a_duplicate(conn):
+    cps.create_counterparty(conn, "Keller Logistics", "14360570")
+    cps.create_counterparty(conn, "Dubois SARL", "14360570", country="FR")  # без вопросов
+    with pytest.raises(PossibleDuplicateError):
+        cps.create_counterparty(conn, "Clara Trade", "14360570", country="FR")
+
+
+def test_change_country_revalidates_code(conn):
+    c = cps.create_counterparty(conn, "Clara Dubois", "FR12345678901", country="FR")
+    with pytest.raises(CounterpartyError):
+        cps.update_counterparty(conn, c, "Clara Dubois", "FR12345678901", country="UA")
+    cps.update_counterparty(conn, c, "Clara Dubois", "1759013776", country="UA")
+    assert cps.get_counterparty(conn, c)["country"] == "UA"

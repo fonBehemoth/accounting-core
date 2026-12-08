@@ -126,10 +126,16 @@ async function organizationsScreen() {
 // ---------- Контрагенты ----------
 
 async function counterpartiesScreen() {
-  const items = await api("GET", "/api/counterparties");
+  const [items, countries] = await Promise.all([api("GET", "/api/counterparties"), api("GET", "/api/counterparties/countries")]);
+  const countrySelect = (value) => h("select", {},
+    countries.map(c => h("option", { value: c.code, selected: c.code === value }, `${c.code} — ${c.name}`)));
   const name = h("input", { placeholder: "Наименование", size: 40 });
-  const code = h("input", { placeholder: "ЄДРПОУ / РНОКПП", size: 14, maxlength: 12 });
-  // Повторный код: программа спрашивает подтверждение и только тогда сохраняет.
+  const country = countrySelect("UA");
+  const code = h("input", { placeholder: "ЄДРПОУ / РНОКПП", size: 16, maxlength: 24 });
+  country.addEventListener("change", () => {
+    code.placeholder = country.value === "UA" ? "ЄДРПОУ / РНОКПП" : "Налоговый номер";
+  });
+  // Возможный дубль: программа спрашивает подтверждение и только тогда сохраняет.
   const withConfirm = async (send) => {
     try { await send(false); }
     catch (e) {
@@ -141,25 +147,26 @@ async function counterpartiesScreen() {
   };
   const add = () => guarded(async () => {
     if (await withConfirm(confirm => api("POST", "/api/counterparties",
-      { name: name.value, code: code.value || null, confirm_duplicate: confirm }))) route();
+      { name: name.value, country: country.value, code: code.value || null, confirm_duplicate: confirm }))) route();
   });
   const rows = items.map(c => {
     const n = h("input", { value: c.name, size: 40 });
-    const k = h("input", { value: c.code || "", size: 14, maxlength: 12 });
+    const ct = countrySelect(c.country);
+    const k = h("input", { value: c.code, size: 16, maxlength: 24 });
     const save = () => guarded(async () => {
       if (await withConfirm(confirm => api("PUT", `/api/counterparties/${c.id}`,
-        { name: n.value, code: k.value || null, confirm_duplicate: confirm }))) route();
+        { name: n.value, country: ct.value, code: k.value || null, confirm_duplicate: confirm }))) route();
     });
-    return h("tr", {}, h("td", {}, n), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
+    return h("tr", {}, h("td", {}, n), h("td", {}, ct), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
   });
   app.replaceChildren(
     h("h1", {}, "Контрагенты"),
-    h("p", { class: "muted" }, "Поставщики и покупатели. Код: ЄДРПОУ (8 цифр) для юридических лиц или РНОКПП (10 цифр) " +
-      "для ФОП и физических лиц; обязателен и проверяется. Если код уже есть у другого контрагента " +
+    h("p", { class: "muted" }, "Поставщики и покупатели. Код обязателен: для Украины — ЄДРПОУ (8 цифр) или РНОКПП (10 цифр), " +
+      "проверяется контрольная цифра; для иностранцев — налоговый номер их страны. Если код уже есть у другого контрагента " +
       "или есть похожее название, программа спросит подтверждение."),
-    h("div", { class: "toolbar" }, name, code, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Код"), h("th", {}, "")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Контрагентов нет"))),
+    h("div", { class: "toolbar" }, name, country, code, h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Страна"), h("th", {}, "Код"), h("th", {}, "")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Контрагентов нет"))),
   );
 }
 
