@@ -29,6 +29,9 @@ RECEIPT = "receipt"  # Приход товаров
 ISSUE = "issue"      # Расход товаров
 
 
+_UNSET = object()  # «не менять» для необязательных полей при изменении документа
+
+
 @dataclass(frozen=True)
 class Line:
     product_id: int
@@ -40,10 +43,11 @@ DOC_TYPES = {RECEIPT: "Приход товаров", ISSUE: "Расход тов
 
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False,
-                    organization_id: int | None = None) -> int:
+                    organization_id: int | None = None, counterparty_id: int | None = None) -> int:
     """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
+    counterparty_id — поставщик (для прихода) или покупатель (для расхода), необязателен.
     Организацию документа после создания изменить нельзя: от неё зависит номер.
     Явный номер (number) — только для служебного использования, например переноса
     документов из другой программы с их старыми номерами. Пользователь номер не вводит.
@@ -61,9 +65,10 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
         try:
             with conn.transaction():
                 doc_id = conn.execute(
-                    "INSERT INTO document (doc_type, number, organization_id, doc_date, warehouse_id, day_order) "
-                    "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-                    (doc_type, number, org["id"], doc_date, warehouse_id, _next_order(conn, doc_date.date())),
+                    "INSERT INTO document (doc_type, number, organization_id, counterparty_id, doc_date, "
+                    "warehouse_id, day_order) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    (doc_type, number, org["id"], counterparty_id, doc_date, warehouse_id,
+                     _next_order(conn, doc_date.date())),
                 ).fetchone()["id"]
         except psycopg.errors.UniqueViolation:
             raise DocumentError(f"Номер «{number}» уже есть у другого документа этого вида") from None
@@ -74,7 +79,8 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
 
 
 def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
-                    warehouse_id: int | None = None, lines: list[Line] | None = None) -> None:
+                    warehouse_id: int | None = None, lines: list[Line] | None = None,
+                    counterparty_id=_UNSET) -> None:
     """Изменяет документ. Если он проведён — перепроводит.
 
     При переносе на другой день документ встаёт в конец нового дня,
@@ -98,6 +104,8 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                 "WHERE doc_day = %s AND day_order > %s",
                 (old_day, doc["day_order"]),
             )
+        if counterparty_id is not _UNSET:  # None — очистить
+            conn.execute("UPDATE document SET counterparty_id = %s WHERE id = %s", (counterparty_id, doc_id))
         if lines is not None:
             conn.execute("DELETE FROM document_line WHERE document_id = %s", (doc_id,))
             _write_lines(conn, doc_id, lines)
@@ -160,9 +168,11 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
         """
         SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted,
                d.warehouse_id, w.name AS warehouse, d.organization_id, o.name AS organization,
+               d.counterparty_id, c.name AS counterparty,
                (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity
         FROM document d JOIN catalog_warehouse w ON w.id = d.warehouse_id
         JOIN catalog_organization o ON o.id = d.organization_id
+        LEFT JOIN catalog_counterparty c ON c.id = d.counterparty_id
         WHERE d.doc_day BETWEEN %s AND %s AND (%s::varchar IS NULL OR d.doc_type = %s)
         ORDER BY d.doc_day, d.day_order
         """,

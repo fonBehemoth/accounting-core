@@ -26,6 +26,17 @@ class Organization(BaseModel):
     has_documents: bool  # есть документы — префикс менять нельзя
 
 
+class CounterpartyIn(BaseModel):
+    name: str
+    code: str | None = None  # ЄДРПОУ (8 цифр) или РНОКПП (10 цифр)
+
+
+class Counterparty(BaseModel):
+    id: int
+    name: str
+    code: str | None
+
+
 class PrefixSuggestion(BaseModel):
     prefix: str
 
@@ -38,6 +49,7 @@ class LineIn(BaseModel):
 class DocumentIn(BaseModel):
     doc_type: Literal["receipt", "issue"]
     organization_id: int | None = None  # можно не указывать, если организация одна
+    counterparty_id: int | None = None  # поставщик / покупатель
     doc_date: datetime
     warehouse_id: int
     lines: list[LineIn]
@@ -45,6 +57,7 @@ class DocumentIn(BaseModel):
 
 
 class DocumentUpdate(BaseModel):
+    counterparty_id: int | None = None  # передан null — очистить; не передан — не менять
     doc_date: datetime | None = None
     warehouse_id: int | None = None
     lines: list[LineIn] | None = None
@@ -66,6 +79,8 @@ class Document(BaseModel):
     day_order: int
     organization_id: int
     organization: str
+    counterparty_id: int | None
+    counterparty: str | None
     warehouse_id: int
     warehouse: str
     posted: bool
@@ -81,6 +96,8 @@ class DocumentListItem(BaseModel):
     day_order: int
     organization_id: int
     organization: str
+    counterparty_id: int | None
+    counterparty: str | None
     warehouse_id: int
     warehouse: str
     posted: bool

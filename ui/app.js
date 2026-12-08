@@ -115,6 +115,35 @@ async function organizationsScreen() {
   );
 }
 
+// ---------- Контрагенты ----------
+
+async function counterpartiesScreen() {
+  const items = await api("GET", "/api/counterparties");
+  const name = h("input", { placeholder: "Наименование", size: 40 });
+  const code = h("input", { placeholder: "ЄДРПОУ / РНОКПП", size: 14, maxlength: 12 });
+  const add = () => guarded(async () => {
+    await api("POST", "/api/counterparties", { name: name.value, code: code.value || null });
+    route();
+  });
+  const rows = items.map(c => {
+    const n = h("input", { value: c.name, size: 40 });
+    const k = h("input", { value: c.code || "", size: 14, maxlength: 12 });
+    const save = () => guarded(async () => {
+      await api("PUT", `/api/counterparties/${c.id}`, { name: n.value, code: k.value || null });
+      route();
+    });
+    return h("tr", {}, h("td", {}, n), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Контрагенты"),
+    h("p", { class: "muted" }, "Поставщики и покупатели. Код: ЄДРПОУ (8 цифр) для юридических лиц или РНОКПП (10 цифр) " +
+      "для ФОП и физических лиц; необязателен, при вводе проверяется."),
+    h("div", { class: "toolbar" }, name, code, h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Код"), h("th", {}, "")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 3, class: "muted" }, "Контрагентов нет"))),
+  );
+}
+
 // ---------- Список документов ----------
 
 async function documentsScreen(params) {
@@ -137,7 +166,7 @@ async function documentsScreen(params) {
   let lastDay = null;
   for (const d of docs) {
     if (d.doc_day !== lastDay) {
-      rows.push(h("tr", { class: "day" }, h("td", { colspan: 9 }, fmtDate(d.doc_day))));
+      rows.push(h("tr", { class: "day" }, h("td", { colspan: 10 }, fmtDate(d.doc_day))));
       lastDay = d.doc_day;
     }
     const moveBtns = type.value ? [] : [
@@ -151,6 +180,7 @@ async function documentsScreen(params) {
       h("td", {}, h("a", { href: `#/document/${d.id}` }, `${TYPES[d.doc_type]} ${d.number}`)),
       h("td", {}, d.doc_date.slice(11, 16)),
       h("td", {}, d.organization),
+      h("td", {}, d.counterparty || ""),
       h("td", {}, d.warehouse),
       h("td", { class: "num" }, fmtQty(d.quantity)),
       h("td", {}, h("span", { class: d.posted ? "badge" : "badge draft" }, d.posted ? "проведён" : "не проведён")),
@@ -172,8 +202,8 @@ async function documentsScreen(params) {
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
       h("tr", {}, h("th", { class: "num" }, "№ в дне"), h("th", {}, "Документ"), h("th", {}, "Время"),
-        h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 9, class: "muted" }, "Документов нет")),
+        h("th", {}, "Организация"), h("th", {}, "Контрагент"), h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 10, class: "muted" }, "Документов нет")),
     ),
   );
 }
@@ -181,8 +211,9 @@ async function documentsScreen(params) {
 // ---------- Форма документа ----------
 
 async function documentScreen(id, newType) {
-  const [products, warehouses, organizations] = await Promise.all(
-    [api("GET", "/api/products"), api("GET", "/api/warehouses"), api("GET", "/api/organizations")]);
+  const [products, warehouses, organizations, counterparties] = await Promise.all(
+    [api("GET", "/api/products"), api("GET", "/api/warehouses"), api("GET", "/api/organizations"),
+     api("GET", "/api/counterparties")]);
   const doc = id ? await api("GET", `/api/documents/${id}`) : {
     doc_type: newType, number: "", doc_date: today() + "T" + new Date().toTimeString().slice(0, 5),
     warehouse_id: warehouses[0] && warehouses[0].id, posted: false, lines: [],
@@ -195,6 +226,10 @@ async function documentScreen(id, newType) {
   const org = h("select", { disabled: !!id },
     organizations.length === 1 ? "" : h("option", { value: "" }, "— организация —"),
     organizations.map(o => h("option", { value: o.id, selected: o.id === doc.organization_id }, `${o.name} (${o.prefix})`)));
+  const cp = h("select", {}, h("option", { value: "" }, "— не указан —"),
+    counterparties.map(c => h("option", { value: c.id, selected: c.id === doc.counterparty_id },
+      c.code ? `${c.name} (${c.code})` : c.name)));
+  const cpLabel = doc.doc_type === "receipt" ? "Поставщик" : "Покупатель";
   const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
   const linesBody = h("tbody");
 
@@ -217,7 +252,8 @@ async function documentScreen(id, newType) {
     if (lines.some(l => !l.product_id || !(Number(l.quantity) > 0))) {
       throw new Error("В каждой строке выберите товар и укажите количество больше нуля");
     }
-    return { doc_date: date.value, warehouse_id: Number(wh.value), lines };
+    return { doc_date: date.value, warehouse_id: Number(wh.value), lines,
+             counterparty_id: cp.value ? Number(cp.value) : null };
   };
 
   const save = (andPost) => guarded(async () => {
@@ -239,7 +275,7 @@ async function documentScreen(id, newType) {
     h("h1", {}, `${TYPES[doc.doc_type]} ${doc.number || "(новый)"} `,
       id ? h("span", { class: doc.posted ? "badge" : "badge draft" }, doc.posted ? "проведён" : "не проведён") : ""),
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
-    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), field("Склад", wh)),
+    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), field(cpLabel, cp), field("Склад", wh)),
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
       h("th", {}, "Количество"), h("th", {}, ""))), linesBody),
     h("div", { class: "toolbar" },
@@ -318,6 +354,7 @@ async function route() {
   showError(null);
   try {
     if (parts[0] === "organizations") await organizationsScreen();
+    else if (parts[0] === "counterparties") await counterpartiesScreen();
     else if (parts[0] === "products") await catalogScreen("products", "Товары")();
     else if (parts[0] === "warehouses") await catalogScreen("warehouses", "Склады")();
     else if (parts[0] === "balances") await balancesScreen(params);

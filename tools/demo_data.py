@@ -6,7 +6,7 @@
 """
 from datetime import datetime
 
-from core import catalogs, db, organizations
+from core import catalogs, counterparties, db, organizations
 from core import documents as docs
 from core.documents import ISSUE, RECEIPT, Line
 
@@ -16,6 +16,8 @@ def main():
     db.create_schema(conn)
     keller = organizations.create_organization(conn, "Keller Logistics LLC")   # КЛ
     dubois = organizations.create_organization(conn, "Dubois Trade SARL")      # ДТ
+    supplier = counterparties.create_counterparty(conn, "Clara Dubois Coffee Import", "14360570")
+    customer = counterparties.create_counterparty(conn, "FOP Daniel Keller", "1759013776")
     main_wh = catalogs.create_warehouse(conn, "WH-01", "Main warehouse (Keller Logistics)")
     branch = catalogs.create_warehouse(conn, "WH-02", "Branch warehouse (Dubois Trade)")
     coffee = catalogs.create_product(conn, "P-001", "Coffee beans 1 kg")
@@ -24,7 +26,8 @@ def main():
 
     def doc(kind, day, org, wh, lines, post=True):
         return docs.create_document(conn, kind, None, datetime(2026, 12, day, 10, 0), wh,
-                                    [Line(p, q) for p, q in lines], post=post, organization_id=org)
+                                    [Line(p, q) for p, q in lines], post=post, organization_id=org,
+                                    counterparty_id=supplier if kind == RECEIPT else customer)
 
     doc(RECEIPT, 1, keller, main_wh, [(coffee, 100), (tea, 50), (sugar, 200)])
     doc(RECEIPT, 1, dubois, branch, [(coffee, 20)])

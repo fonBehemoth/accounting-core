@@ -25,6 +25,16 @@ CREATE TABLE catalog_organization (
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
+-- Справочник «Контрагенты»: поставщики и покупатели (один справочник для всех ролей).
+-- code — ЄДРПОУ (8 цифр, юридические лица) или РНОКПП (10 цифр, ФОП и физлица); необязателен.
+CREATE TABLE catalog_counterparty (
+    id          bigserial PRIMARY KEY,
+    name        varchar(150) NOT NULL,
+    code        varchar(10),
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+CREATE UNIQUE INDEX catalog_counterparty_code_uq ON catalog_counterparty (code) WHERE code IS NOT NULL;
+
 -- Документы. Шапка общая для приходов и расходов, вид хранится в doc_type.
 -- Порядок документов: день (doc_day), затем порядковый номер в дне (day_order).
 -- Время в doc_date и внутренний id порядок не определяют.
@@ -33,6 +43,7 @@ CREATE TABLE document (
     doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('receipt', 'issue')),
     number      varchar(30) NOT NULL,
     organization_id bigint  NOT NULL REFERENCES catalog_organization(id),
+    counterparty_id bigint  REFERENCES catalog_counterparty(id),  -- поставщик / покупатель
     doc_date    timestamp   NOT NULL,
     doc_day     date        GENERATED ALWAYS AS (doc_date::date) STORED,
     day_order   integer     NOT NULL CHECK (day_order > 0),

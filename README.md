@@ -24,6 +24,7 @@
 | Объект | Где |
 |---|---|
 | Справочники «Товары», «Склады» | `core/catalogs.py`, таблицы `catalog_*` |
+| Справочник «Контрагенты», проверка ЄДРПОУ / РНОКПП | `core/counterparties.py`, таблица `catalog_counterparty` |
 | Справочник «Организации», префиксы | `core/organizations.py`, таблица `catalog_organization` |
 | Документы «Приход товаров», «Расход товаров» (шапка + строки) | `core/documents.py`, таблицы `document`, `document_line` |
 | Регистр накопления «Остатки товаров» (измерения: организация, склад, товар; ресурс: количество) | `core/register.py`, таблица `reg_stock_movement` |

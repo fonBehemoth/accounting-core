@@ -3,7 +3,7 @@ body { font-family: system-ui, sans-serif; margin: 0; color: #222; background: #
 nav { display: flex; gap: 16px; align-items: center; padding: 10px 16px; background: #2f4050; color: #fff; }
 nav a { color: #dfe6ec; text-decoration: none; }
 nav a.active { color: #fff; font-weight: 600; text-decoration: underline; }
-main { padding: 16px; max-width: 1100px; }
+main { padding: 16px; max-width: 1400px; }
 h1 { font-size: 20px; margin: 0 0 12px; }
 table { border-collapse: collapse; background: #fff; width: 100%; margin: 8px 0; }
 th, td { border: 1px solid #ddd; padding: 5px 8px; text-align: left; }

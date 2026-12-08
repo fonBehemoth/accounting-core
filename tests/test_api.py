@@ -138,3 +138,22 @@ def test_organizations_api(client):
     assert locked.status_code == 400 and "не может быть изменён" in locked.json()["message"]
     renamed = client.put(f"/api/organizations/{b['id']}", json={"name": "Daniel Keller"})
     assert renamed.status_code == 200 and renamed.json()["name"] == "Daniel Keller"
+
+
+def test_counterparties_api_and_document_counterparty(client, ids):
+    sup = client.post("/api/counterparties", json={"name": "Clara Dubois Supplies", "code": "14360570"})
+    assert sup.status_code == 201 and sup.json()["code"] == "14360570"
+    bad = client.post("/api/counterparties", json={"name": "Typo Ltd", "code": "14360571"})
+    assert bad.status_code == 400 and "контрольной цифры" in bad.json()["message"]
+    dup = client.post("/api/counterparties", json={"name": "Copy", "code": "14360570"})
+    assert dup.status_code == 400 and "Clara Dubois Supplies" in dup.json()["message"]
+    cid = sup.json()["id"]
+    d = client.post("/api/documents", json={
+        "doc_type": "receipt", "counterparty_id": cid, "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
+        "lines": [{"product_id": ids["coffee"], "quantity": "1"}], "post": True}).json()
+    assert d["counterparty"] == "Clara Dubois Supplies"
+    lst = client.get("/api/documents", params={"start": "2026-12-01", "end": "2026-12-01"}).json()
+    assert lst[0]["counterparty"] == "Clara Dubois Supplies"
+    # Изменение без поля контрагента его не трогает; null — очищает.
+    assert client.put(f"/api/documents/{d['id']}", json={"doc_date": "2026-12-01T12:00"}).json()["counterparty_id"] == cid
+    assert client.put(f"/api/documents/{d['id']}", json={"counterparty_id": None}).json()["counterparty"] is None
