@@ -11,7 +11,7 @@ def _qty(value) -> str:
 class NegativeBalanceError(AccountingError):
     """Проведение или отмена проведения увела бы остаток в минус."""
 
-    def __init__(self, shortages):
+    def __init__(self, shortages, reason: str = ""):
         # shortages: по одной записи на пару склад+товар — первый документ, после которого
         # остаток ушёл бы в минус: organization, warehouse, product, period, balance, doc_type, number, day_order
         self.shortages = shortages
@@ -23,7 +23,7 @@ class NegativeBalanceError(AccountingError):
             f"от {s['period']:%d.%m.%Y} (№ {s['day_order']} в дне) остаток стал бы {_qty(s['balance'])}."
             for s in shortages
         ]
-        super().__init__("Недостаточно товара.\n" + "\n".join(lines))
+        super().__init__((reason + "\n" if reason else "") + "Недостаточно товара.\n" + "\n".join(lines))
 
 
 class DocumentError(AccountingError):

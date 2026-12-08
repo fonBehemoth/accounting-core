@@ -35,7 +35,8 @@ def _update(conn, kind: str, item_id: int, code: str, name: str) -> None:
 
 
 def _list(conn, kind: str) -> list[dict]:
-    return conn.execute(f"SELECT id, code, name FROM {_TABLES[kind]} ORDER BY name, code").fetchall()
+    return conn.execute(
+        f"SELECT id, code, name, deletion_mark FROM {_TABLES[kind]} ORDER BY name, code").fetchall()
 
 
 def _clean(code: str, name: str) -> tuple[str, str]:
@@ -72,3 +73,12 @@ def list_warehouses(conn) -> list[dict]:
 def names(conn) -> dict:
     """Наименования для отчётов: {'product': {id: name}, 'warehouse': {id: name}}."""
     return {kind: {r["id"]: r["name"] for r in _list(conn, kind)} for kind in _TABLES}
+
+
+def get_item(conn, kind: str, item_id: int) -> dict:
+    """Элемент справочника «Товары» (kind='product') или «Склады» (kind='warehouse')."""
+    row = conn.execute(f"SELECT id, code, name, deletion_mark FROM {_TABLES[kind]} WHERE id = %s",
+                       (item_id,)).fetchone()
+    if row is None:
+        raise CatalogError(f"Элемент {item_id} не найден")
+    return row

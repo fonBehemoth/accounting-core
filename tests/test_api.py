@@ -33,7 +33,7 @@ def test_catalogs_crud_and_duplicate_code(client):
     assert r.status_code == 201
     pid = r.json()["id"]
     assert client.put(f"/api/products/{pid}", json={"code": "P-1", "name": "Green tea"}).status_code == 200
-    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea"}]
+    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea", "deletion_mark": False}]
     dup = client.post("/api/products", json={"code": "P-1", "name": "Other"})
     assert dup.status_code == 400 and "уже занят" in dup.json()["message"]
     assert client.post("/api/warehouses", json={"code": "", "name": "X"}).status_code == 400
@@ -173,3 +173,26 @@ def test_foreign_counterparty_api(client):
     assert r.status_code == 201 and r.json()["country"] == "PL"
     ua = client.post("/api/counterparties", json={"name": "Dubois Ukraine", "code": "14360570"}).json()
     assert ua["country"] == "UA"
+
+
+def test_deletion_marks(client, ids):
+    d1 = doc(client, ids, "receipt", 1, 10).json()
+    doc(client, ids, "issue", 2, 7)
+    # Пометка проведённого документа распроводит его — и упирается в остатки.
+    r = client.post(f"/api/documents/{d1['id']}/mark", json={"mark": True})
+    assert r.status_code == 409 and r.json()["error"] == "negative_balance"
+    d2 = doc(client, ids, "receipt", 3, 1).json()
+    assert client.post(f"/api/documents/{d2['id']}/mark", json={"mark": True}).status_code == 204
+    got = client.get(f"/api/documents/{d2['id']}").json()
+    assert got["deletion_mark"] is True and got["posted"] is False
+    assert client.post(f"/api/documents/{d2['id']}/post").status_code == 400
+    assert client.post(f"/api/products/{ids['coffee']}/mark", json={"mark": True}).status_code == 204
+    assert client.get("/api/products").json()[0]["deletion_mark"] is True
+    assert client.post("/api/products/999/mark", json={"mark": True}).status_code == 404
+    assert client.post("/api/planets/1/mark", json={"mark": True}).status_code == 422
+    marked = client.get("/api/deletion/marked").json()
+    assert [(m["kind"], m["title"]) for m in marked] == [("document", "Документ"), ("product", "Товар")]
+    result = client.post("/api/deletion/delete-marked").json()
+    assert [m["id"] for m in result["deleted"]] == [d2["id"]]
+    assert result["kept"][0]["id"] == ids["coffee"] and "используется" in result["kept"][0]["reason"]
+    assert client.get(f"/api/documents/{d2['id']}").status_code == 404

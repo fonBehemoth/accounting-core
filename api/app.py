@@ -11,10 +11,11 @@ from psycopg_pool import ConnectionPool
 from core import db
 from core.catalogs import CatalogError
 from core.counterparties import CounterpartyError, PossibleDuplicateError
+from core.deletion import DeletionError
 from core.organizations import OrganizationError
 from core.errors import AccountingError, DocumentError, NegativeBalanceError
 
-from .routes import catalogs, counterparties, documents, organizations, stock
+from .routes import catalogs, counterparties, deletion, documents, organizations, stock
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -52,7 +53,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
     async def accounting(_: Request, exc: AccountingError):
         code = 404 if "не найден" in str(exc) else 400
         kind = "document" if isinstance(exc, DocumentError) else \
-               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError)) else "accounting"
+               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError)) else "accounting"
         return JSONResponse(status_code=code, content={"error": kind, "message": str(exc)})
 
     @app.exception_handler(ForeignKeyViolation)
@@ -65,6 +66,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
     app.include_router(counterparties.router, prefix="/api")
     app.include_router(documents.router, prefix="/api")
     app.include_router(stock.router, prefix="/api")
+    app.include_router(deletion.router, prefix="/api")
 
     if serve_ui and UI_DIR.exists():
         app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")

@@ -140,11 +140,11 @@ def find_possible_duplicates(conn, name: str | None, country: str, code: str | N
 
 
 def list_counterparties(conn) -> list[dict]:
-    return conn.execute("SELECT id, name, country, code FROM catalog_counterparty ORDER BY name").fetchall()
+    return conn.execute("SELECT id, name, country, code, deletion_mark FROM catalog_counterparty ORDER BY name").fetchall()
 
 
 def get_counterparty(conn, counterparty_id: int) -> dict:
-    row = conn.execute("SELECT id, name, country, code FROM catalog_counterparty WHERE id = %s",
+    row = conn.execute("SELECT id, name, country, code, deletion_mark FROM catalog_counterparty WHERE id = %s",
                        (counterparty_id,)).fetchone()
     if row is None:
         raise CounterpartyError(f"Контрагент {counterparty_id} не найден")

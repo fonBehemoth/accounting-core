@@ -57,6 +57,9 @@ CREATE TABLE document (
     day_order   integer     NOT NULL CHECK (day_order > 0),
     warehouse_id bigint     NOT NULL REFERENCES catalog_warehouse(id),
     posted      boolean     NOT NULL DEFAULT false,
+    -- Пометка на удаление: помеченный документ не проведён и не может быть проведён.
+    deletion_mark boolean   NOT NULL DEFAULT false,
+    CONSTRAINT document_marked_not_posted CHECK (NOT (deletion_mark AND posted)),
     UNIQUE (doc_type, number),
     -- DEFERRABLE: при перестановке номера временно совпадают внутри транзакции.
     CONSTRAINT document_day_order_uq UNIQUE (doc_day, day_order) DEFERRABLE INITIALLY IMMEDIATE

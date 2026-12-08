@@ -12,6 +12,7 @@ class CatalogItemIn(BaseModel):
 
 class CatalogItem(CatalogItemIn):
     id: int
+    deletion_mark: bool
 
 
 class OrganizationIn(BaseModel):
@@ -24,6 +25,7 @@ class Organization(BaseModel):
     name: str
     prefix: str
     has_documents: bool  # есть документы — префикс менять нельзя
+    deletion_mark: bool
 
 
 class CounterpartyIn(BaseModel):
@@ -38,6 +40,7 @@ class Counterparty(BaseModel):
     name: str
     country: str
     code: str
+    deletion_mark: bool
 
 
 class Country(BaseModel):
@@ -92,6 +95,7 @@ class Document(BaseModel):
     warehouse_id: int
     warehouse: str
     posted: bool
+    deletion_mark: bool
     lines: list[Line]
 
 
@@ -109,7 +113,28 @@ class DocumentListItem(BaseModel):
     warehouse_id: int
     warehouse: str
     posted: bool
+    deletion_mark: bool
     quantity: Decimal | None
+
+
+class MarkIn(BaseModel):
+    mark: bool  # true — пометить на удаление, false — снять пометку
+
+
+class MarkedObject(BaseModel):
+    kind: Literal["document", "organization", "counterparty", "warehouse", "product"]
+    id: int
+    title: str  # вид объекта: «Документ», «Товар»...
+    name: str
+
+
+class KeptObject(MarkedObject):
+    reason: str  # почему не удалён
+
+
+class DeletionResult(BaseModel):
+    deleted: list[MarkedObject]
+    kept: list[KeptObject]
 
 
 class MoveIn(BaseModel):

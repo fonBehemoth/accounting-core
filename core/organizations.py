@@ -107,7 +107,7 @@ def list_organizations(conn) -> list[dict]:
     return conn.execute(_SELECT + " ORDER BY o.name").fetchall()
 
 
-_SELECT = ("SELECT o.id, o.name, o.prefix, "
+_SELECT = ("SELECT o.id, o.name, o.prefix, o.deletion_mark, "
            "EXISTS (SELECT 1 FROM document d WHERE d.organization_id = o.id) AS has_documents "
            "FROM catalog_organization o")
 

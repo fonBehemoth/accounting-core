@@ -55,6 +55,21 @@ async function guarded(fn) {
   try { await fn(); } catch (e) { showError(e); }
 }
 
+// Пометка на удаление: объект остаётся в базе, удаляется отдельно («Удаление помеченных»).
+function markButton(collection, item) {
+  return h("button", {
+    title: item.deletion_mark ? "Снять пометку на удаление" : "Пометить на удаление",
+    onclick: () => guarded(async () => {
+      await api("POST", `/api/${collection}/${item.id}/mark`, { mark: !item.deletion_mark });
+      route();
+    }),
+  }, item.deletion_mark ? "Снять пометку" : "Пометить на удаление");
+}
+
+// Для выбора в документе: без помеченных на удаление, кроме уже выбранного.
+const selectable = (items, selectedId) => items.filter(i => !i.deletion_mark || i.id === selectedId);
+const markedSuffix = item => item.deletion_mark ? " — помечен на удаление" : "";
+
 // ---------- Справочники ----------
 
 function catalogScreen(kind, title) {
@@ -73,7 +88,8 @@ function catalogScreen(kind, title) {
         await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value });
         route();
       });
-      return h("tr", {}, h("td", {}, c), h("td", {}, n), h("td", {}, h("button", { onclick: save }, "Сохранить")));
+      return h("tr", { class: it.deletion_mark ? "marked" : "" }, h("td", {}, c), h("td", {}, n),
+        h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton(kind, it)));
     });
     app.replaceChildren(
       h("h1", {}, title),
@@ -110,9 +126,9 @@ async function organizationsScreen() {
       await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value });
       route();
     });
-    return h("tr", {}, h("td", {}, n), h("td", {}, p),
+    return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
-      h("td", {}, h("button", { onclick: save }, "Сохранить")));
+      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
   app.replaceChildren(
     h("h1", {}, "Организации"),
@@ -157,7 +173,8 @@ async function counterpartiesScreen() {
       if (await withConfirm(confirm => api("PUT", `/api/counterparties/${c.id}`,
         { name: n.value, country: ct.value, code: k.value || null, confirm_duplicate: confirm }))) route();
     });
-    return h("tr", {}, h("td", {}, n), h("td", {}, ct), h("td", {}, k), h("td", {}, h("button", { onclick: save }, "Сохранить")));
+    return h("tr", { class: c.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, ct), h("td", {}, k),
+      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("counterparties", c)));
   });
   app.replaceChildren(
     h("h1", {}, "Контрагенты"),
@@ -171,6 +188,11 @@ async function counterpartiesScreen() {
 }
 
 // ---------- Список документов ----------
+
+function statusBadge(d) {
+  if (d.deletion_mark) return h("span", { class: "badge deleted" }, "помечен на удаление");
+  return h("span", { class: d.posted ? "badge" : "badge draft" }, d.posted ? "проведён" : "не проведён");
+}
 
 async function documentsScreen(params) {
   const start = h("input", { type: "date", value: params.get("start") || monthStart() });
@@ -201,7 +223,7 @@ async function documentsScreen(params) {
       h("button", { title: "Ниже в дне", disabled: d.day_order === dayCount[d.doc_day],
         onclick: action(() => api("POST", `/api/documents/${d.id}/move`, { position: d.day_order + 1 })) }, "↓"),
     ];
-    rows.push(h("tr", { class: d.posted ? "" : "draft" },
+    rows.push(h("tr", { class: d.deletion_mark ? "draft marked" : d.posted ? "" : "draft" },
       h("td", { class: "num" }, d.day_order),
       h("td", {}, h("a", { href: `#/document/${d.id}` }, `${TYPES[d.doc_type]} ${d.number}`)),
       h("td", {}, d.doc_date.slice(11, 16)),
@@ -209,10 +231,11 @@ async function documentsScreen(params) {
       h("td", {}, d.counterparty || ""),
       h("td", {}, d.warehouse),
       h("td", { class: "num" }, fmtQty(d.quantity)),
-      h("td", {}, h("span", { class: d.posted ? "badge" : "badge draft" }, d.posted ? "проведён" : "не проведён")),
-      h("td", {}, d.posted
+      h("td", {}, statusBadge(d)),
+      h("td", {}, d.deletion_mark ? "" : d.posted
         ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/unpost`)) }, "Отменить проведение")
-        : h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/post`)) }, "Провести")),
+        : h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/post`)) }, "Провести"),
+        " ", markButton("documents", d)),
       h("td", {}, moveBtns),
     ));
   }
@@ -244,25 +267,29 @@ async function documentScreen(id, newType) {
      api("GET", "/api/counterparties")]);
   const doc = id ? await api("GET", `/api/documents/${id}`) : {
     doc_type: newType, number: "", doc_date: today() + "T" + new Date().toTimeString().slice(0, 5),
-    warehouse_id: warehouses[0] && warehouses[0].id, posted: false, lines: [],
-    organization_id: organizations.length === 1 ? organizations[0].id : null,
+    warehouse_id: selectable(warehouses)[0] && selectable(warehouses)[0].id, posted: false, lines: [],
+    organization_id: selectable(organizations).length === 1 ? selectable(organizations)[0].id : null,
   };
 
   const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
   // Организацию после записи изменить нельзя: от неё зависит номер документа.
   const org = h("select", { disabled: !!id },
-    organizations.length === 1 ? "" : h("option", { value: "" }, "— организация —"),
-    organizations.map(o => h("option", { value: o.id, selected: o.id === doc.organization_id }, `${o.name} (${o.prefix})`)));
+    selectable(organizations, doc.organization_id).length === 1 ? "" : h("option", { value: "" }, "— организация —"),
+    selectable(organizations, doc.organization_id).map(o => h("option", { value: o.id, selected: o.id === doc.organization_id },
+      `${o.name} (${o.prefix})${markedSuffix(o)}`)));
   const cpLabel = COUNTERPARTY_LABEL[doc.doc_type];
   const cp = h("select", {}, h("option", { value: "" }, `— ${cpLabel ? cpLabel.toLowerCase() : ""} —`),
-    counterparties.map(c => h("option", { value: c.id, selected: c.id === doc.counterparty_id }, `${c.name} (${c.code})`)));
-  const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
+    selectable(counterparties, doc.counterparty_id).map(c => h("option", { value: c.id, selected: c.id === doc.counterparty_id },
+      `${c.name} (${c.code})${markedSuffix(c)}`)));
+  const wh = h("select", {}, selectable(warehouses, doc.warehouse_id).map(w =>
+    h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name + markedSuffix(w))));
   const linesBody = h("tbody");
 
   const addLine = (ln = {}) => {
     const prod = h("select", {}, h("option", { value: "" }, "— товар —"),
-      products.map(p => h("option", { value: p.id, selected: p.id === ln.product_id }, `${p.name} (${p.code})`)));
+      selectable(products, ln.product_id).map(p => h("option", { value: p.id, selected: p.id === ln.product_id },
+        `${p.name} (${p.code})${markedSuffix(p)}`)));
     const qty = h("input", { type: "number", step: "0.001", min: "0", value: ln.quantity ? Number(ln.quantity) : "" });
     const tr = h("tr", {}, h("td", { class: "num" }), h("td", {}, prod), h("td", {}, qty),
       h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); } }, "Удалить")));
@@ -301,10 +328,13 @@ async function documentScreen(id, newType) {
     if (id) route();
   });
   const unpost = () => guarded(async () => { await api("POST", `/api/documents/${id}/unpost`); route(); });
+  const marked = !!doc.deletion_mark;
 
   app.replaceChildren(
     h("h1", {}, `${TYPES[doc.doc_type]} ${doc.number || "(новый)"} `,
-      id ? h("span", { class: doc.posted ? "badge" : "badge draft" }, doc.posted ? "проведён" : "не проведён") : ""),
+      id ? statusBadge(doc) : ""),
+    marked ? h("p", { class: "notice" }, "Документ помечен на удаление: его нельзя изменить или провести. " +
+      "Снимите пометку, чтобы работать с ним, или удалите его в разделе «Удаление помеченных».") : "",
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
     h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), cpLabel ? field(cpLabel, cp) : "", field("Склад", wh)),
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
@@ -312,16 +342,23 @@ async function documentScreen(id, newType) {
     h("div", { class: "toolbar" },
       h("button", { onclick: () => addLine() }, "+ Строка"),
       h("span", { style: "flex:1" }),
-      doc.posted
+      marked ? markButton("documents", doc)
+      : doc.posted
         ? [h("button", { class: "primary", onclick: () => save(false) }, "Записать (перепровести)"),
            h("button", { onclick: unpost }, "Отменить проведение")]
         : [h("button", { onclick: () => save(false) }, "Записать"),
            h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
+      id && !marked ? markButton("documents", doc) : "",
       h("button", { onclick: () => history.back() }, "Назад"),
     ),
     !warehouses.length || !products.length || !organizations.length
       ? h("p", { class: "muted" }, "Сначала заполните справочники «Организации», «Склады» и «Товары».") : "",
   );
+  if (marked) {  // помеченный документ только для просмотра
+    app.querySelectorAll("input, select, button").forEach(el => {
+      if (!["Снять пометку", "Назад"].includes(el.textContent)) el.disabled = true;
+    });
+  }
 }
 
 // ---------- Остатки и обороты ----------
@@ -373,6 +410,32 @@ async function turnoversScreen(params) {
   );
 }
 
+// ---------- Удаление помеченных ----------
+
+async function deletionScreen(result) {
+  const marked = await api("GET", "/api/deletion/marked");
+  const link = m => m.kind === "document" ? h("a", { href: `#/document/${m.id}` }, m.name) : m.name;
+  const remove = () => guarded(async () => {
+    if (!window.confirm(`Удалить помеченные объекты (${marked.length})? Удалённое восстановить нельзя.`)) return;
+    await deletionScreen(await api("POST", "/api/deletion/delete-marked"));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Удаление помеченных"),
+    h("p", { class: "muted" }, "Здесь все объекты, помеченные на удаление. Программа удаляет только то, на что нет ссылок: " +
+      "товар, который есть в документах, останется с пометкой, а в отчёте будет сказано, в каких документах он используется. " +
+      "Удалённое восстановить нельзя."),
+    result ? h("div", { class: "report" },
+      h("p", {}, `Удалено: ${result.deleted.length}. Не удалено: ${result.kept.length}.`),
+      result.kept.length ? h("table", {}, h("tr", {}, h("th", {}, "Вид"), h("th", {}, "Не удалено"), h("th", {}, "Причина")),
+        result.kept.map(k => h("tr", {}, h("td", {}, k.title), h("td", {}, k.name), h("td", {}, k.reason)))) : "") : "",
+    h("table", {}, h("tr", {}, h("th", {}, "Вид"), h("th", {}, "Наименование")),
+      marked.length ? marked.map(m => h("tr", {}, h("td", {}, m.title), h("td", {}, link(m))))
+        : h("tr", {}, h("td", { colspan: 2, class: "muted" }, "Помеченных объектов нет"))),
+    h("div", { class: "toolbar" },
+      h("button", { class: "primary", disabled: !marked.length, onclick: remove }, "Удалить помеченные")),
+  );
+}
+
 // ---------- Маршруты ----------
 
 async function route() {
@@ -390,6 +453,7 @@ async function route() {
     else if (parts[0] === "warehouses") await catalogScreen("warehouses", "Склады")();
     else if (parts[0] === "balances") await balancesScreen(params);
     else if (parts[0] === "turnovers") await turnoversScreen(params);
+    else if (parts[0] === "deletion") await deletionScreen();
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));
     else await documentsScreen(params);

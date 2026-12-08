@@ -23,7 +23,7 @@ from decimal import Decimal
 import psycopg
 
 from . import numbering, register
-from .errors import DocumentError
+from .errors import DocumentError, NegativeBalanceError
 
 PURCHASE = "purchase"  # Поступление товаров (от поставщика), контрагент обязателен
 SALE = "sale"          # Реализация товаров (покупателю), контрагент обязателен
@@ -72,6 +72,8 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
     _check_counterparty(doc_type, counterparty_id)
     with conn.transaction():
+        _check_not_marked(conn, organization=organization_id, warehouse=warehouse_id,
+                          counterparty=counterparty_id, products=[ln.product_id for ln in lines])
         register.lock_days(conn, [doc_date.date()])
         org = _organization(conn, organization_id)
         number = (number or "").strip()
@@ -105,6 +107,15 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
     """
     with conn.transaction():
         doc = _lock(conn, doc_id, new_date=doc_date)
+        _check_doc_not_marked(doc)
+        # Помеченные элементы справочников нельзя выбрать заново; уже выбранные остаются.
+        old_products = {r["product_id"] for r in conn.execute(
+            "SELECT product_id FROM document_line WHERE document_id = %s", (doc_id,)).fetchall()}
+        _check_not_marked(
+            conn,
+            warehouse=warehouse_id if warehouse_id not in (None, doc["warehouse_id"]) else None,
+            counterparty=counterparty_id if counterparty_id not in (_UNSET, None, doc["counterparty_id"]) else None,
+            products=[ln.product_id for ln in (lines or []) if ln.product_id not in old_products])
         old_day = doc["doc_day"]
         new_date = doc_date or doc["doc_date"]
         day_order = doc["day_order"]
@@ -134,8 +145,41 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
 def post(conn, doc_id: int) -> None:
     """Провести или перепровести документ."""
     with conn.transaction():
-        _lock(conn, doc_id)
+        _check_doc_not_marked(_lock(conn, doc_id))
         _post(conn, doc_id)
+
+
+def set_deletion_mark(conn, doc_id: int, mark: bool) -> None:
+    """Пометить документ на удаление или снять пометку.
+
+    Как в 1С: проведённый документ при пометке распроводится (движения удаляются,
+    с проверкой остатков). Снятие пометки документ не проводит.
+    """
+    with conn.transaction():
+        doc = _lock(conn, doc_id)
+        if mark and doc["posted"]:
+            try:
+                register.write_movements(conn, doc_id, [])
+            except NegativeBalanceError as e:
+                raise NegativeBalanceError(
+                    e.shortages, f"Документ {doc['number']} нельзя пометить на удаление: "
+                                 "при пометке проведение отменяется, а без него не хватит товара.") from None
+            conn.execute("UPDATE document SET posted = false WHERE id = %s", (doc_id,))
+        conn.execute("UPDATE document SET deletion_mark = %s WHERE id = %s", (mark, doc_id))
+
+
+def delete_marked_document(conn, doc_id: int) -> None:
+    """Удаляет помеченный документ. Номера документов дня сдвигаются без пропусков.
+
+    Номер документа повторно не выдаётся: счётчик нумерации не уменьшается.
+    """
+    with conn.transaction():
+        doc = _lock(conn, doc_id, exclusive_day=True)
+        if not doc["deletion_mark"]:
+            raise DocumentError("Удалить можно только документ, помеченный на удаление")
+        conn.execute("DELETE FROM document WHERE id = %s", (doc_id,))
+        conn.execute("UPDATE document SET day_order = day_order - 1 WHERE doc_day = %s AND day_order > %s",
+                     (doc["doc_day"], doc["day_order"]))
 
 
 def unpost(conn, doc_id: int) -> None:
@@ -184,7 +228,7 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
     """Документы за дни с start по end включительно, в порядке «день, номер в дне»."""
     return conn.execute(
         """
-        SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted,
+        SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted, d.deletion_mark,
                d.warehouse_id, w.name AS warehouse, d.organization_id, o.name AS organization,
                d.counterparty_id, c.name AS counterparty,
                (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity
@@ -201,7 +245,7 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
 def list_day(conn, day: date) -> list[dict]:
     """Документы дня в порядке номеров."""
     return conn.execute(
-        "SELECT id, day_order, doc_type, number, doc_date, posted FROM document "
+        "SELECT id, day_order, doc_type, number, doc_date, posted, deletion_mark FROM document "
         "WHERE doc_day = %s ORDER BY day_order",
         (day,),
     ).fetchall()
@@ -219,10 +263,41 @@ def get_document(conn, doc_id: int) -> dict:
     return doc
 
 
+def _check_doc_not_marked(doc: dict) -> None:
+    if doc["deletion_mark"]:
+        raise DocumentError(f"Документ {doc['number']} помечен на удаление — сначала снимите пометку")
+
+
+_MARK_CHECKS = {
+    "organization": ("catalog_organization", "Организация"),
+    "warehouse": ("catalog_warehouse", "Склад"),
+    "counterparty": ("catalog_counterparty", "Контрагент"),
+}
+
+
+def _check_not_marked(conn, organization=None, warehouse=None, counterparty=None, products=()) -> None:
+    """Помеченные на удаление элементы справочников нельзя выбирать в документах."""
+    for kind, value in (("organization", organization), ("warehouse", warehouse),
+                        ("counterparty", counterparty)):
+        if value is None:
+            continue
+        table, title = _MARK_CHECKS[kind]
+        row = conn.execute(f"SELECT name FROM {table} WHERE id = %s AND deletion_mark", (value,)).fetchone()
+        if row:
+            raise DocumentError(f"{title} «{row['name']}» помечен(а) на удаление — выберите другой элемент")
+    if products:
+        rows = conn.execute("SELECT name FROM catalog_product WHERE id = ANY(%s) AND deletion_mark ORDER BY name",
+                            (list(products),)).fetchall()
+        if rows:
+            names = ", ".join(f"«{r['name']}»" for r in rows)
+            raise DocumentError(f"Товар {names} помечен на удаление — выберите другой товар")
+
+
 def _organization(conn, organization_id: int | None) -> dict:
     if organization_id is None:
         rows = conn.execute(
-            "SELECT id, prefix FROM catalog_organization ORDER BY id LIMIT 2 FOR SHARE").fetchall()
+            "SELECT id, prefix FROM catalog_organization WHERE NOT deletion_mark ORDER BY id LIMIT 2 FOR SHARE"
+        ).fetchall()
         if len(rows) != 1:
             raise DocumentError("Укажите организацию документа" if rows
                                 else "Сначала заполните справочник «Организации»")
