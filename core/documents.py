@@ -21,7 +21,7 @@ from decimal import Decimal
 
 import psycopg
 
-from . import register
+from . import numbering, register
 from .errors import DocumentError
 
 RECEIPT = "receipt"  # Приход товаров
@@ -39,12 +39,16 @@ DOC_TYPES = {RECEIPT: "Приход товаров", ISSUE: "Расход тов
 
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False) -> int:
-    """Создаёт документ. Если номер не указан, присваивается следующий по виду документа (000001...)."""
+    """Создаёт документ. Номер присваивается автоматически: ПР-000001, РС-000001...
+
+    Явный номер (number) — только для служебного использования, например переноса
+    документов из другой программы с их старыми номерами. Пользователь номер не вводит.
+    """
     if doc_type not in DOC_TYPES:
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
     with conn.transaction():
         register.lock_days(conn, [doc_date.date()])
-        number = (number or "").strip() or _next_number(conn, doc_type)
+        number = (number or "").strip() or numbering.next_number(conn, doc_type)
         try:
             with conn.transaction():
                 doc_id = conn.execute(
@@ -174,17 +178,6 @@ def get_document(conn, doc_id: int) -> dict:
         (doc_id,),
     ).fetchall()
     return doc
-
-
-def _next_number(conn, doc_type: str) -> str:
-    # Блокировка на вид документа: два пользователя не получат один номер.
-    conn.execute("SELECT pg_advisory_xact_lock(2, %s)", (list(DOC_TYPES).index(doc_type),))
-    n = conn.execute(
-        "SELECT coalesce(max(number::bigint), 0) + 1 AS n FROM document "
-        "WHERE doc_type = %s AND number ~ '^[0-9]{1,18}$'",
-        (doc_type,),
-    ).fetchone()["n"]
-    return f"{n:06d}"
 
 
 def _next_order(conn, day: date) -> int:

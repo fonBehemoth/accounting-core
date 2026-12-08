@@ -17,12 +17,15 @@ def connect(conninfo: str | None = None) -> psycopg.Connection:
     return psycopg.connect(conninfo or dsn(), row_factory=dict_row, autocommit=True)
 
 
-def create_schema(conn: psycopg.Connection) -> None:
-    """Удаляет и создаёт все таблицы прототипа заново."""
+def create_schema(conn: psycopg.Connection, country: str | None = None) -> None:
+    """Удаляет и создаёт все таблицы заново. Страна — из ACCOUNTING_COUNTRY (по умолчанию UA)."""
+    from .numbering import country_from_env, validate_country
+    code = validate_country(country or country_from_env())
     with conn.transaction():
         conn.execute("DROP SCHEMA public CASCADE")
         conn.execute("CREATE SCHEMA public")
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO settings (key, value) VALUES ('country', %s)", (code,))
 
 
 def schema_exists(conn: psycopg.Connection) -> bool:
@@ -30,13 +33,17 @@ def schema_exists(conn: psycopg.Connection) -> bool:
     return row["ok"]
 
 
-def init_schema(conn: psycopg.Connection) -> bool:
+def init_schema(conn: psycopg.Connection, country: str | None = None) -> bool:
     """Создаёт таблицы, если базы ещё нет. Существующие данные не трогает.
 
+    Страна установки записывается один раз при создании и дальше не меняется.
     Возвращает True, если таблицы были созданы.
     """
+    from .numbering import country_from_env, validate_country
     if schema_exists(conn):
         return False
+    code = validate_country(country or country_from_env())
     with conn.transaction():
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
+        conn.execute("INSERT INTO settings (key, value) VALUES ('country', %s)", (code,))
     return True

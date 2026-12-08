@@ -146,7 +146,7 @@ async function documentScreen(id, newType) {
     warehouse_id: warehouses[0] && warehouses[0].id, posted: false, lines: [],
   };
 
-  const number = h("input", { value: doc.number, placeholder: "автоматически", disabled: !!id });
+  const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
   const wh = h("select", {}, warehouses.map(w => h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name)));
   const linesBody = h("tbody");
@@ -180,7 +180,7 @@ async function documentScreen(id, newType) {
       saved = await api("PUT", `/api/documents/${id}`, body); // проведённый перепроводится сам
       if (andPost && !saved.posted) saved = await api("POST", `/api/documents/${id}/post`);
     } else {
-      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, number: number.value || null, post: andPost });
+      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, post: andPost });
     }
     location.hash = `#/document/${saved.id}`;
     if (id) route();

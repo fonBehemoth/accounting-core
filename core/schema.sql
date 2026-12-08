@@ -70,3 +70,9 @@ CREATE TABLE reg_stock_totals (
     expense      numeric(18,3) NOT NULL DEFAULT 0,
     PRIMARY KEY (warehouse_id, product_id, month)
 );
+
+-- Настройки установки (страна и т. п.). Задаются при создании базы.
+CREATE TABLE settings (
+    key   varchar(50) PRIMARY KEY,
+    value text NOT NULL
+);

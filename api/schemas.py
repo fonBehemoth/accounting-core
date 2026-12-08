@@ -21,7 +21,6 @@ class LineIn(BaseModel):
 
 class DocumentIn(BaseModel):
     doc_type: Literal["receipt", "issue"]
-    number: str | None = None  # пусто — присвоить автоматически
     doc_date: datetime
     warehouse_id: int
     lines: list[LineIn]
