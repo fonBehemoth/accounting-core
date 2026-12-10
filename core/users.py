@@ -4,7 +4,10 @@
 - у каждого свой логин и пароль; забытый пароль сбрасывает администратор, после сброса
   пользователь при входе обязан сменить пароль;
 - пароли хранятся только в виде хеша (scrypt со своей «солью» у каждого пароля);
-- после 5 неудачных попыток подряд вход блокируется на 5 минут — подбор пароля бесполезен;
+- после неудачной попытки с компьютера следующая попытка с него возможна через растущую паузу
+  (1, 2, 4… с, до 5 мин); вход того же логина с другого компьютера не мешается; много ошибок по
+  одному логину с разных адресов — мягкое замедление логина (до 1 мин) и событие для владельца
+  (Андрей 10.12.2026, вместо блокировки логина, которой можно было запереть чужую учётку);
 - заблокированный пользователь войти не может, его открытые сеансы закрываются;
 - права пользователя — по ролям и личным исключениям (core/rights.py); последнего, кто может
   управлять пользователями, нельзя заблокировать или лишить этого права;
@@ -14,6 +17,7 @@
   на этом компьютере, см. api/__main__.py).
 """
 import hashlib
+import math
 import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -22,8 +26,10 @@ from . import rights as rights_
 from .errors import AccountingError
 
 MIN_PASSWORD = 8
-MAX_FAILED = 5
-LOCK_MINUTES = 5
+ADDR_MAX_DELAY = 300      # с — наибольшая пауза для адреса компьютера
+LOGIN_SLOW_AFTER = 10     # ошибок по логину (с любых адресов), после которых логин замедляется
+LOGIN_MAX_DELAY = 60      # с — наибольшая пауза для логина
+FAILURE_WINDOW = timedelta(hours=1)  # ошибки старше часа не считаются
 IDLE_HOURS = 12  # сеанс без действий закрывается через 12 часов
 
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
@@ -153,8 +159,7 @@ def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bo
         if blocked and get_user(conn, user_id)["is_owner"]:
             raise UserError("Владельца заблокировать нельзя. Сначала владелец передаёт это звание другому")
         if blocked is not None:
-            conn.execute("UPDATE app_user SET blocked = %s, failed_logins = 0, locked_until = NULL "
-                         "WHERE id = %s", (blocked, user_id))
+            conn.execute("UPDATE app_user SET blocked = %s WHERE id = %s", (blocked, user_id))
             if blocked:
                 rights_.check_manager_left(conn, had_manager)
                 conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
@@ -172,9 +177,10 @@ def reset_password(conn, user_id: int, password: str | None = None, *, password_
     with conn.transaction():
         if password_hash is None:
             password_hash = check_new_password(conn, user_id, password)
-        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true, "
-                     "failed_logins = 0, locked_until = NULL WHERE id = %s",
+        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true WHERE id = %s",
                      (password_hash, user_id))
+        conn.execute("DELETE FROM login_throttle WHERE key = %s",
+                     (_login_key(get_user(conn, user_id)["login"]),))
         conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
 
 
@@ -191,33 +197,61 @@ def change_own_password(conn, user_id: int, old_password: str, new_password: str
                      (hash_password(new_password), user_id))
 
 
-def authenticate(conn, login: str, password: str, now: datetime | None = None) -> dict:
-    """Проверяет логин и пароль. Возвращает пользователя или AuthError."""
+def _login_key(login: str) -> str:
+    return "login:" + (login or "").strip().lower()
+
+
+def _wait(conn, key: str, now: datetime) -> int:
+    """Сколько секунд ещё ждать по ключу (0 — можно)."""
+    row = conn.execute("SELECT next_allowed FROM login_throttle WHERE key = %s FOR UPDATE", (key,)).fetchone()
+    if row is None or row["next_allowed"] <= now:
+        return 0
+    return math.ceil((row["next_allowed"] - now).total_seconds())
+
+
+def _fail(conn, key: str, now: datetime, delay) -> int:
+    """Учитывает неудачу; возвращает новое число неудач подряд."""
+    row = conn.execute("SELECT failures, last_failure FROM login_throttle WHERE key = %s", (key,)).fetchone()
+    failures = 1 if row is None or now - row["last_failure"] > FAILURE_WINDOW else row["failures"] + 1
+    conn.execute(
+        "INSERT INTO login_throttle (key, failures, last_failure, next_allowed) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (key) DO UPDATE SET failures = EXCLUDED.failures, last_failure = EXCLUDED.last_failure, "
+        "next_allowed = EXCLUDED.next_allowed",
+        (key, failures, now, now + timedelta(seconds=delay(failures))))
+    return failures
+
+
+def authenticate(conn, login: str, password: str, now: datetime | None = None, addr: str | None = None) -> dict:
+    """Проверяет логин и пароль. Возвращает пользователя или AuthError.
+
+    addr — адрес компьютера, с которого входят (для паузы после ошибок)."""
+    from . import audit
     now = now or datetime.now(timezone.utc)
+    login = (login or "").strip()
+    addr_key, login_key = "addr:" + (addr or "unknown"), _login_key(login)
     wrong = AuthError("Неверный логин или пароль")
     with conn.transaction():
-        row = conn.execute("SELECT * FROM app_user WHERE lower(login) = lower(%s) FOR UPDATE",
-                           ((login or "").strip(),)).fetchone()
-        if row is None:
-            check_password(password or "", hash_password("x"))  # одинаковое время ответа
-            raise wrong
-        if row["locked_until"] and row["locked_until"] > now:
-            minutes = max(1, int((row["locked_until"] - now).total_seconds() // 60) + 1)
-            raise AuthError(f"Слишком много неудачных попыток. Попробуйте через {minutes} мин. "
-                            "или обратитесь к администратору")
-        ok = check_password(password or "", row["password_hash"])
-        if not ok:
-            # Счётчик неудач записывается, поэтому ошибка — после выхода из транзакции.
-            failed = row["failed_logins"] + 1
-            locked = now + timedelta(minutes=LOCK_MINUTES) if failed >= MAX_FAILED else None
-            conn.execute("UPDATE app_user SET failed_logins = %s, locked_until = %s WHERE id = %s",
-                         (0 if locked else failed, locked, row["id"]))
+        wait = max(_wait(conn, addr_key, now), _wait(conn, login_key, now))
+        if wait:
+            # Пароль даже не проверяется: подбор упирается во время.
+            raise AuthError(f"Слишком много неудачных попыток. Повторите через {wait} с")
+        row = conn.execute("SELECT * FROM app_user WHERE lower(login) = lower(%s) FOR UPDATE", (login,)).fetchone()
+        ok = check_password(password or "", row["password_hash"] if row else hash_password("x"))
+        if row is None or not ok:
+            _fail(conn, addr_key, now, lambda f: min(2 ** (f - 1), ADDR_MAX_DELAY))
+            n = _fail(conn, login_key, now,
+                      lambda f: 0 if f < LOGIN_SLOW_AFTER else min(2 ** (f - LOGIN_SLOW_AFTER), LOGIN_MAX_DELAY))
+            if n == LOGIN_SLOW_AFTER:
+                # Сигнал владельцу: логин подбирают (возможно, с разных компьютеров).
+                audit.record(conn, audit.Actor(None, None, addr), "login_slowed", object_kind="user",
+                             object_id=row["id"] if row else None, object_name=row["full_name"] if row else None,
+                             details={"login": login, "failures": n})
         elif row["blocked"]:
             raise AuthError("Пользователь заблокирован. Обратитесь к администратору")
         else:
-            conn.execute("UPDATE app_user SET failed_logins = 0, locked_until = NULL, last_login = %s "
-                         "WHERE id = %s", (now, row["id"]))
-    if not ok:
+            conn.execute("DELETE FROM login_throttle WHERE key IN (%s, %s)", (addr_key, login_key))
+            conn.execute("UPDATE app_user SET last_login = %s WHERE id = %s", (now, row["id"]))
+    if row is None or not ok:
         raise wrong
     return get_user(conn, row["id"])
 

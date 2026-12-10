@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -34,21 +35,40 @@ def test_login_rules(conn):
 def test_wrong_password_does_not_tell_which_part_is_wrong(conn):
     users.create_user(conn, "dkeller", "Daniel Keller", PWD)
     with pytest.raises(AuthError) as a:
-        users.authenticate(conn, "dkeller", "bad-password")
+        users.authenticate(conn, "dkeller", "bad-password", addr="10.0.0.1")
     with pytest.raises(AuthError) as b:
-        users.authenticate(conn, "nobody", PWD)
+        users.authenticate(conn, "nobody", PWD, addr="10.0.0.2")
     assert str(a.value) == str(b.value) == "Неверный логин или пароль"
 
 
-def test_five_failures_lock_login_for_five_minutes(conn):
+def test_failures_slow_down_computer_not_login(conn):
     users.create_user(conn, "dkeller", "Daniel Keller", PWD)
-    now = datetime.now(timezone.utc)
-    for _ in range(5):
+    t = datetime.now(timezone.utc)
+    with pytest.raises(AuthError, match="Неверный"):
+        users.authenticate(conn, "dkeller", "bad-password", t, addr="10.0.0.66")
+    with pytest.raises(AuthError, match="через 1 с"):  # сразу с того же компьютера — пауза
+        users.authenticate(conn, "dkeller", PWD, t, addr="10.0.0.66")
+    for i in range(1, 4):  # пауза растёт: 2, 4, 8 с
+        t += timedelta(seconds=2 ** (i - 1) + 0.1)
         with pytest.raises(AuthError, match="Неверный"):
-            users.authenticate(conn, "dkeller", "bad-password", now)
-    with pytest.raises(AuthError, match="Слишком много"):
-        users.authenticate(conn, "dkeller", PWD, now)  # даже верный пароль
-    assert users.authenticate(conn, "dkeller", PWD, now + timedelta(minutes=6))
+            users.authenticate(conn, "dkeller", "bad-password", t, addr="10.0.0.66")
+    with pytest.raises(AuthError, match="через 8 с"):
+        users.authenticate(conn, "dkeller", PWD, t + timedelta(seconds=0.5), addr="10.0.0.66")
+    # Владелец логина с другого компьютера входит без помех.
+    assert users.authenticate(conn, "dkeller", PWD, t, addr="10.0.0.5")["login"] == "dkeller"
+
+
+def test_many_failures_from_many_computers_slow_login_and_signal(conn):
+    users.create_user(conn, "dkeller", "Daniel Keller", PWD)
+    t = datetime.now(timezone.utc)
+    for i in range(10):
+        with pytest.raises(AuthError, match="Неверный"):
+            users.authenticate(conn, "dkeller", "bad-password", t, addr=f"10.0.1.{i}")
+    with pytest.raises(AuthError, match="Повторите через"):  # логин замедлен, но не заблокирован
+        users.authenticate(conn, "dkeller", PWD, t, addr="10.0.0.5")
+    assert users.authenticate(conn, "dkeller", PWD, t + timedelta(seconds=2), addr="10.0.0.5")
+    ev = conn.execute("SELECT event, details FROM audit_log WHERE event = 'login_slowed'").fetchall()
+    assert len(ev) == 1 and ev[0]["details"] == {"login": "dkeller", "failures": 10}
 
 
 def test_blocked_user_cannot_login_and_loses_sessions(conn):
@@ -115,6 +135,7 @@ def test_api_requires_login_and_first_setup(client):
     assert client.get("/api/products").status_code == 401
     bad = client.post("/api/auth/login", json={"login": "admin", "password": "bad-password"})
     assert bad.status_code == 401 and bad.json()["message"] == "Неверный логин или пароль"
+    time.sleep(1.1)  # после ошибки — пауза для этого компьютера
     assert client.post("/api/auth/login", json={"login": "admin", "password": PWD}).status_code == 200
     assert client.get("/api/products").status_code == 200
 

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.errors import RaiseException
@@ -37,6 +39,7 @@ def test_document_history_who_when_what(admin):
 def test_login_and_rights_events(admin):
     admin.post("/api/auth/logout")
     admin.post("/api/auth/login", json={"login": "admin", "password": "wrong-pass"})
+    time.sleep(1.1)  # пауза после ошибки для этого компьютера
     admin.post("/api/auth/login", json={"login": "admin", "password": PWD})
     roles = {r["code"]: r["id"] for r in admin.get("/api/roles").json()}
     uid = admin.post("/api/users", json={"login": "dkeller", "full_name": "Daniel Keller", "password": "Temp-pass-1",

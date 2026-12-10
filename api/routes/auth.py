@@ -9,9 +9,11 @@ from ..schemas import AuthState, LoginIn, PasswordChange, SetupIn
 router = APIRouter(prefix="/auth", tags=["Вход"])
 
 
-def _set_cookie(response: Response, token: str) -> None:
-    # HttpOnly — ключ сеанса недоступен скриптам страницы; Strict — не уходит с чужих сайтов.
-    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", path="/")
+def _set_cookie(request: Request, response: Response, token: str) -> None:
+    # HttpOnly — ключ сеанса недоступен скриптам страницы; Strict — не уходит с чужих сайтов;
+    # Secure (при HTTPS) — браузер не отправит ключ по незащищённому соединению.
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", path="/",
+                        secure=request.url.scheme == "https")
 
 
 def _state(request: Request, conn, user) -> dict:
@@ -41,14 +43,15 @@ def setup(body: SetupIn, request: Request, response: Response, conn=Depends(get_
         user = users.get_user(conn, uid)
         audit.record(conn, actor(request, user), "user_created", object_kind="user", object_id=uid,
                      object_name=user["full_name"], details={"first_user": True, "roles": user["roles"]})
-    _set_cookie(response, users.create_session(conn, uid))
+    _set_cookie(request, response, users.create_session(conn, uid))
     return _state(request, conn, users.get_user(conn, uid))
 
 
 @router.post("/login", response_model=AuthState)
 def login(body: LoginIn, request: Request, response: Response, conn=Depends(get_conn)):
     try:
-        user = users.authenticate(conn, body.login, body.password)
+        user = users.authenticate(conn, body.login, body.password,
+                                  addr=request.client.host if request.client else None)
     except users.AuthError as e:
         # Неудачный вход: введённый логин (без пароля) и адрес компьютера.
         audit.record(conn, actor(request, None), "login_failed", object_kind="user",
@@ -56,7 +59,7 @@ def login(body: LoginIn, request: Request, response: Response, conn=Depends(get_
         raise
     audit.record(conn, actor(request, user), "login", object_kind="user", object_id=user["id"],
                  object_name=user["full_name"])
-    _set_cookie(response, users.create_session(conn, user["id"]))
+    _set_cookie(request, response, users.create_session(conn, user["id"]))
     return _state(request, conn, user)
 
 

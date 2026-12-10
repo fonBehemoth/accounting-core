@@ -1,3 +1,4 @@
+import time
 from contextlib import ExitStack
 
 import pytest
@@ -73,6 +74,7 @@ def test_password_reset_waits_and_can_be_rejected(setup):
     assert owner.post(f"/api/approvals/{change['id']}/reject", json={"reason": "не просили"}).json()["status"] == "rejected"
     with TestClient(create_app(TEST_DSN)) as c:  # старый пароль работает, подменённый — нет
         assert c.post("/api/auth/login", json={"login": "dkeller", "password": "Hijack-pass-1"}).status_code == 401
+        time.sleep(1.1)  # пауза после ошибки для этого компьютера
         assert c.post("/api/auth/login", json={"login": "dkeller", "password": PWD}).status_code == 200
 
 

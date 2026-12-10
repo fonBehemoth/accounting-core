@@ -248,8 +248,6 @@ CREATE TABLE app_user (
     blocked       boolean NOT NULL DEFAULT false,
     is_owner      boolean NOT NULL DEFAULT false,  -- владелец: подтверждает опасные действия
     must_change_password boolean NOT NULL DEFAULT false,
-    failed_logins integer NOT NULL DEFAULT 0,
-    locked_until  timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now(),
     last_login    timestamptz
 );
@@ -354,3 +352,13 @@ CREATE TABLE pending_change (
     reason       text
 );
 CREATE INDEX pending_change_status ON pending_change (status, id);
+
+-- Паузы после неудачного входа (Андрей 10.12.2026): растущая пауза для адреса компьютера,
+-- с которого ошибаются (ключ «addr:…»), и мягкое замедление логина при ошибках с разных адресов
+-- (ключ «login:…»). Логин не блокируется: чужую учётку так не запереть.
+CREATE TABLE login_throttle (
+    key           varchar(200) PRIMARY KEY,
+    failures      integer NOT NULL,
+    last_failure  timestamptz NOT NULL,
+    next_allowed  timestamptz NOT NULL
+);
