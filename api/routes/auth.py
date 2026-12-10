@@ -3,8 +3,8 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from core import approvals, audit, rights, users
 
-from ..deps import SESSION_COOKIE, actor, get_conn
-from ..schemas import AuthState, LoginIn, PasswordChange, SetupIn
+from ..deps import SESSION_COOKIE, actor, get_conn, resolve_access
+from ..schemas import AuthState, LoginIn, PasswordChange, SetupIn, ViewAsIn
 
 router = APIRouter(prefix="/auth", tags=["Вход"])
 
@@ -19,7 +19,8 @@ def _set_cookie(request: Request, response: Response, token: str) -> None:
 def _state(request: Request, conn, user) -> dict:
     pending = 0
     if user is not None:
-        user["rights"] = sorted(rights.effective_rights(conn, user["id"]))
+        resolve_access(conn, user)
+        user["rights"] = sorted(user["rights"])
         if user["is_owner"]:
             pending = len(approvals.list_changes(conn, status="pending"))
     return {"pending_approvals": pending, "setup_needed": not request.app.state.dev_autologin and not users.has_users(conn),
@@ -86,3 +87,27 @@ def change_password(body: PasswordChange, request: Request, conn=Depends(get_con
         audit.record(conn, actor(request, user), "password_changed", object_kind="user", object_id=user["id"],
                      object_name=user["full_name"])
     return _state(request, conn, users.get_user(conn, user["id"]))
+
+
+@router.post("/view-as", response_model=AuthState)
+def view_as(body: ViewAsIn, request: Request, response: Response, conn=Depends(get_conn)):
+    """«Глазами пользователя»: программа показывается с правами выбранного пользователя (только то,
+    что видит и сам смотрящий), изменять ничего нельзя. user_id = null — закончить."""
+    token = request.cookies.get(SESSION_COOKIE)
+    user = users.session_user(conn, token)
+    if user is None and request.app.state.dev_autologin:
+        # Режим разработки: заводим сеанс, чтобы было где запомнить просмотр.
+        user = users.dev_user(conn)
+        token = users.create_session(conn, user["id"])
+        _set_cookie(request, response, token)
+    if user is None:
+        raise users.AuthError("Войдите в программу")
+    if body.user_id is not None:
+        rights.require(rights.effective_rights(conn, user["id"]), "users.view")
+    with conn.transaction():
+        users.set_view_as(conn, token, body.user_id)
+        target = users.get_user(conn, body.user_id or user["view_as"]) if (body.user_id or user["view_as"]) else None
+        if target:
+            audit.record(conn, actor(request, user), "view_as_started" if body.user_id else "view_as_ended",
+                         object_kind="user", object_id=target["id"], object_name=target["full_name"])
+    return _state(request, conn, users.session_user(conn, token))

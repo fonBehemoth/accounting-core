@@ -28,9 +28,26 @@ def current_user(request: Request, conn=Depends(get_conn)) -> dict:
     if user["must_change_password"]:
         raise HTTPException(status_code=403, detail={
             "error": "must_change_password", "message": "Смените пароль, выданный администратором"})
-    user["rights"] = rights.effective_rights(conn, user["id"])
-    user["scope"] = rights.user_scope(conn, user["id"])
+    resolve_access(conn, user)
+    if user["viewing_as"] and request.method != "GET":
+        raise HTTPException(status_code=403, detail={
+            "error": "view_only", "message": f"Вы смотрите программу глазами пользователя "
+            f"{user['viewing_as']['full_name']}: изменять ничего нельзя. Закончите просмотр, чтобы работать"})
     request.state.user = user
+    return user
+
+
+def resolve_access(conn, user: dict) -> dict:
+    """Права и доступ пользователя; в режиме «глазами пользователя» — общие с тем, кого смотрят."""
+    target = user.get("view_as")
+    if target and "users.view" in rights.effective_rights(conn, user["id"]):  # право могли отнять
+        user["rights"], user["scope"] = rights.view_as(conn, user["id"], target)
+        t = users.get_user(conn, target)
+        user["viewing_as"] = {"id": t["id"], "full_name": t["full_name"]}
+    else:
+        user["rights"] = rights.effective_rights(conn, user["id"])
+        user["scope"] = rights.user_scope(conn, user["id"])
+        user["viewing_as"] = None
     return user
 
 

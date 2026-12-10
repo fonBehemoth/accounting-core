@@ -363,12 +363,33 @@ class User(BaseModel):
     organizations: list[int]  # доступные организации; пусто — все
     warehouses: list[int]  # доступные склады; пусто — все
     is_owner: bool = False  # владелец: подтверждает опасные действия администратора
+    valid_until: date | None = None  # временный доступ: после этой даты войти нельзя
     auth_kind: str = "local"  # local — пароль программы, domain — пароль Windows (домен)
     notice: str | None = None  # пояснение к ответу (например, «ждёт подтверждения владельцем»)
 
 
+class ViewingAs(BaseModel):
+    id: int
+    full_name: str
+
+
 class CurrentUser(User):
     rights: list[str]  # итоговые права: роли + исключения
+    viewing_as: ViewingAs | None = None  # «глазами пользователя»: чьими глазами смотрит (только просмотр)
+
+
+class ViewAsIn(BaseModel):
+    user_id: int | None = None  # None — закончить просмотр
+
+
+class MatrixUser(BaseModel):
+    id: int
+    login: str
+    full_name: str
+    valid_until: date | None = None
+    rights: list[str]
+    organizations: list[int]
+    warehouses: list[int]
 
 
 class UserIn(BaseModel):
@@ -388,6 +409,7 @@ class DomainSettings(BaseModel):
 class UserUpdate(BaseModel):
     full_name: str | None = None
     blocked: bool | None = None
+    valid_until: date | None = None  # доступ до этой даты включительно; передать null — бессрочно
 
 
 class UserAccess(BaseModel):

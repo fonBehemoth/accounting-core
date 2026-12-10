@@ -865,6 +865,7 @@ async function route() {
     else if (parts[0] === "users") await usersScreen();
     else if (parts[0] === "user-rights") await userRightsScreen(Number(parts[1]));
     else if (parts[0] === "roles") await rolesScreen(params);
+    else if (parts[0] === "who-can") await whoCanScreen();
     else if (parts[0] === "history") await historyScreen(params);
     else if (parts[0] === "approvals") await approvalsScreen();
     else if (parts[0] === "password") passwordScreen(false);
@@ -937,6 +938,11 @@ function showUser(state) {
   currentUser = state.user;
   document.body.classList.toggle("logged-out", !currentUser || currentUser.must_change_password);
   document.getElementById("dev-banner").hidden = !state.dev_mode;
+  const vb = document.getElementById("view-banner"), va = currentUser && currentUser.viewing_as;
+  vb.hidden = !va;
+  vb.replaceChildren(...(va ? [`Вы смотрите программу глазами пользователя ${va.full_name}: видно только то, что видит он ` +
+    "(и не больше, чем видите вы сами). Изменять ничего нельзя.",
+    h("button", { onclick: () => viewAs(null) }, "Закончить просмотр")] : []));
   // Разделы без права просмотра не показываются в меню.
   const NAV = { documents: () => Object.keys(TYPES).some(t => can(`${t}.view`)), balances: () => can("stock.view"),
     turnovers: () => can("stock.view"), organizations: () => can("organizations.view"),
@@ -986,13 +992,16 @@ async function usersScreen() {
     const b = h("input", { type: "checkbox", checked: u.blocked });
     const np = h("input", { placeholder: "новый временный пароль", size: 18 });
     const save = () => guarded(async () => {
-      await api("PUT", `/api/users/${u.id}`, { full_name: n.value, blocked: b.checked }); route();
+      await api("PUT", `/api/users/${u.id}`, { full_name: n.value, blocked: b.checked, valid_until: until.value || null });
+      route();
     });
     const reset = () => guarded(async () => {
       await api("POST", `/api/users/${u.id}/password`, { password: np.value }); route();
     });
     const exceptions = Object.keys(u.overrides).length;
     const makeOwner = () => guarded(async () => { await api("POST", `/api/users/${u.id}/make-owner`); startApp(); });
+    const until = h("input", { type: "date", value: u.valid_until || "", disabled: u.is_owner,
+      title: u.is_owner ? "У владельца срока доступа нет" : "После этой даты войти нельзя; пусто — бессрочно" });
     const toDomain = () => guarded(async () => { await api("POST", `/api/users/${u.id}/domain-login`); route(); });
     return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login,
         u.is_owner ? h("div", {}, h("span", { class: "badge" }, "владелец")) : "",
@@ -1003,8 +1012,11 @@ async function usersScreen() {
         u.organizations.length || u.warehouses.length ? h("div", { class: "muted" },
           "доступ ограничен: " + [u.organizations.length ? `организаций ${u.organizations.length}` : "",
             u.warehouses.length ? `складов ${u.warehouses.length}` : ""].filter(Boolean).join(", ")) : "",
-        h("div", {}, h("a", { href: `#/user-rights/${u.id}` }, edit ? "Роли и права…" : "Права…"))),
-      h("td", {}, h("label", { class: "inline" }, b, "заблокирован")),
+        h("div", {}, h("a", { href: `#/user-rights/${u.id}` }, edit ? "Роли и права…" : "Права…"),
+          u.id !== currentUser.id && !u.blocked ? [" · ", h("a", { href: "#", title: "Посмотреть программу с правами этого пользователя",
+            onclick: e => { e.preventDefault(); viewAs(u.id); } }, "Глазами пользователя")] : "")),
+      h("td", {}, h("label", { class: "inline" }, b, "заблокирован"),
+        h("div", { class: "muted" }, "доступ до ", edit ? until : (u.valid_until ? fmtDate(u.valid_until) : "бессрочно"))),
       h("td", { class: "muted" }, fmtTime(u.last_login),
         u.auth_kind === "domain" ? h("div", {}, "пароль Windows") :
           u.must_change_password ? h("div", {}, "должен сменить пароль") : "",
@@ -1035,6 +1047,7 @@ async function usersScreen() {
       : h("p", {}, dom ? `Настроен: ${dom.url} (${dom.upn_suffix})` : "Не настроен"));
   app.replaceChildren(
     h("h1", {}, "Пользователи"),
+    h("p", {}, h("a", { href: "#/who-can" }, "Кто что может — сводная таблица прав всех пользователей")),
     h("p", { class: "muted" }, "Новому пользователю задайте временный пароль: при первом входе программа попросит придумать свой. " +
       "Права даёт роль (можно несколько), а отдельному человеку можно разрешить или запретить что-то сверх роли. " +
       "Заблокированный пользователь не может войти, его открытые окна программы закрываются. Пользователей не удаляют: " +
@@ -1044,6 +1057,59 @@ async function usersScreen() {
     h("table", {}, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Имя"), h("th", {}, "Роли"), h("th", {}, ""),
       h("th", {}, "Последний вход"), h("th", {}, ""), h("th", {}, "Пароль")), rows),
     domainBox);
+}
+
+// «Глазами пользователя»: только просмотр, права — общие у смотрящего и выбранного.
+function viewAs(userId) {
+  guarded(async () => {
+    await api("POST", "/api/auth/view-as", { user_id: userId });
+    location.hash = userId ? "#/documents" : "#/users";
+    await startApp();
+  });
+}
+
+// «Кто что может»: строки — права, столбцы — пользователи.
+async function whoCanScreen() {
+  const [people, all, orgs, whs] = await Promise.all([api("GET", "/api/rights/matrix"), api("GET", "/api/rights"),
+    api("GET", "/api/organizations"), api("GET", "/api/warehouses")]);
+  const orgName = Object.fromEntries(orgs.map(o => [o.id, o.name]));
+  const whName = Object.fromEntries(whs.map(w => [w.id, w.name]));
+  const filter = h("select", { onchange: () => draw() }, h("option", { value: "" }, "все разделы"),
+    [...new Set(all.map(r => r.section))].map(s => h("option", { value: s }, s)));
+  const onlyAny = h("input", { type: "checkbox", checked: true, onchange: () => draw() });
+  const holder = h("div");
+  const draw = () => {
+    const rows = all.filter(r => (!filter.value || r.section === filter.value)
+      && (!onlyAny.checked || people.some(p => p.rights.includes(r.code))));
+    let section = null;
+    const body = [];
+    rows.forEach(r => {
+      if (r.section !== section) {
+        section = r.section;
+        body.push(h("tr", { class: "day" }, h("td", { colspan: people.length + 1 }, section)));
+      }
+      body.push(h("tr", {}, h("td", {}, r.action),
+        people.map(p => h("td", { class: "center" }, p.rights.includes(r.code) ? "✓" : ""))));
+    });
+    const access = h("tr", {}, h("td", {}, "Доступ"), people.map(p => h("td", { class: "muted" },
+      !p.organizations.length && !p.warehouses.length ? "все организации и склады" :
+        [p.organizations.map(id => orgName[id] || `#${id}`).join(", "),
+         p.warehouses.map(id => whName[id] || `#${id}`).join(", ")].filter(Boolean).join("; "))));
+    const until = h("tr", {}, h("td", {}, "Доступ до"), people.map(p => h("td", { class: "center muted" },
+      p.valid_until ? fmtDate(p.valid_until) : "бессрочно")));
+    holder.replaceChildren(h("table", { class: "matrix" },
+      h("tr", {}, h("th", {}, "Право"), people.map(p => h("th", {}, p.full_name,
+        p.id !== currentUser.id ? h("div", {}, h("a", { href: "#", onclick: e => { e.preventDefault(); viewAs(p.id); } },
+          "глазами")) : ""))),
+      access, until, body));
+  };
+  draw();
+  app.replaceChildren(h("h1", {}, "Кто что может"),
+    h("p", { class: "muted" }, "Итоговые права действующих пользователей: роли вместе с личными исключениями. " +
+      "Заблокированные и пользователи с истёкшим сроком доступа не показаны. «Глазами» — открыть программу так, " +
+      "как её видит этот пользователь (только просмотр)."),
+    h("div", { class: "toolbar" }, filter, h("label", { class: "inline" }, onlyAny, "только права, которые у кого-то есть")),
+    holder);
 }
 
 // Таблица прав «раздел × действие»: строки — разделы, столбцы — действия.
@@ -1165,7 +1231,8 @@ const EVENTS = {
   user_unblocked: "Разблокирован", password_reset: "Сброшен пароль", password_changed: "Сменён пароль",
   access_changed: "Изменены права", role_created: "Новая роль", role_changed: "Изменена роль", role_deleted: "Удалена роль",
   closed_until_changed: "Дата запрета изменения", login_kind_changed: "Вход паролем Windows",
-  domain_settings_changed: "Настройки входа через домен", login_slowed: "Подбор пароля",
+  domain_settings_changed: "Настройки входа через домен", view_as_started: "Просмотр глазами пользователя",
+  view_as_ended: "Конец просмотра глазами пользователя", login_slowed: "Подбор пароля",
   doc_created: "Создан", doc_changed: "Изменён", doc_posted: "Проведён", doc_unposted: "Отменено проведение",
   doc_marked: "Помечен на удаление", doc_unmarked: "Снята пометка", doc_deleted: "Удалён", doc_moved: "Переставлен в дне",
   catalog_created: "Создан", catalog_changed: "Изменён", catalog_marked: "Помечен на удаление",

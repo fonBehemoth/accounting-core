@@ -369,3 +369,42 @@ def require_scope(conn, scope: dict, organization_id: int | None = None, warehou
 
 def unrestricted(scope: dict) -> bool:
     return scope["organizations"] is None and scope["warehouses"] is None
+
+
+def intersect_scope(a: dict, b: dict) -> dict:
+    """Доступ, который есть и у a, и у b (None — все)."""
+    def both(x, y):
+        if x is None:
+            return y
+        return x if y is None else x & y
+    return {k: both(a[k], b[k]) for k in ("organizations", "warehouses")}
+
+
+def view_as(conn, viewer_id: int, target_id: int) -> tuple[set[str], dict]:
+    """Права и доступ для просмотра «глазами пользователя».
+
+    Видимость данных (просмотр разделов, суммы, себестоимость, выгрузка, организации и склады) —
+    только та, что есть у обоих: смотрящий не увидит больше, чем видит сам (иначе это обход прав).
+    Действия (создать, провести, пометить, удалить, закрытый период) — как у пользователя, чтобы
+    было видно, какие кнопки ему доступны; выполнить их в этом режиме нельзя (только просмотр)."""
+    mine, theirs = effective_rights(conn, viewer_id), effective_rights(conn, target_id)
+    data = {f"{s}.view" for s in SECTIONS} | {"special.see_sums", "special.see_cost", "special.export"}
+    rights = {r for r in theirs if r not in data or r in mine}
+    rights = {r for r in rights if r.split(".")[0] == "special" or f"{r.split('.')[0]}.view" in rights}
+    if "special.see_sums" not in rights:
+        rights.discard("special.see_cost")
+    return rights, intersect_scope(user_scope(conn, viewer_id), user_scope(conn, target_id))
+
+
+def matrix(conn) -> list[dict]:
+    """«Кто что может»: действующие пользователи с итоговыми правами и доступом."""
+    rows = conn.execute("SELECT id, login, full_name, valid_until FROM app_user WHERE NOT blocked "
+                        "AND (valid_until IS NULL OR valid_until >= current_date) "
+                        "ORDER BY lower(full_name), id").fetchall()
+    result = []
+    for r in rows:
+        scope = user_scope(conn, r["id"])
+        result.append({**r, "rights": sorted(effective_rights(conn, r["id"])),
+                       "organizations": sorted(scope["organizations"] or []),
+                       "warehouses": sorted(scope["warehouses"] or [])})
+    return result

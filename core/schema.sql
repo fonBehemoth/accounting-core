@@ -249,6 +249,7 @@ CREATE TABLE app_user (
     is_owner      boolean NOT NULL DEFAULT false,  -- владелец: подтверждает опасные действия
     auth_kind     varchar(10) NOT NULL DEFAULT 'local' CHECK (auth_kind IN ('local', 'domain')),
     must_change_password boolean NOT NULL DEFAULT false,
+    valid_until   date,  -- временный доступ (например, аудитор): после этой даты войти нельзя
     created_at    timestamptz NOT NULL DEFAULT now(),
     last_login    timestamptz
 );
@@ -260,7 +261,10 @@ CREATE TABLE user_session (
     token_hash bytea PRIMARY KEY,
     user_id    bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
-    last_seen  timestamptz NOT NULL DEFAULT now()
+    last_seen  timestamptz NOT NULL DEFAULT now(),
+    -- «Глазами пользователя»: сеанс показывает программу с правами этого пользователя
+    -- (пересечёнными со своими), только просмотр.
+    view_as    bigint REFERENCES app_user(id) ON DELETE SET NULL
 );
 CREATE INDEX user_session_user ON user_session (user_id);
 

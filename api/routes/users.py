@@ -5,7 +5,7 @@ from core import audit, rights, users
 
 from ..deps import actor, current_user, get_conn, log_change, need
 from .approvals import submit
-from ..schemas import DomainSettings, PasswordReset, Right, Role, RoleIn, RoleUpdate, User, UserAccess, UserIn, UserUpdate
+from ..schemas import DomainSettings, MatrixUser, PasswordReset, Right, Role, RoleIn, RoleUpdate, User, UserAccess, UserIn, UserUpdate
 
 router = APIRouter(tags=["Пользователи и права"])
 
@@ -38,7 +38,8 @@ def create_user(body: UserIn, request: Request, conn=Depends(get_conn), user=Dep
 def update_user(user_id: int, body: UserUpdate, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     with conn.transaction():
         before = _snap(conn, user_id)
-        users.update_user(conn, user_id, full_name=body.full_name, blocked=body.blocked)
+        extra = {"valid_until": body.valid_until} if "valid_until" in body.model_fields_set else {}
+        users.update_user(conn, user_id, full_name=body.full_name, blocked=body.blocked, **extra)
         after = _snap(conn, user_id)
         event = ("user_blocked" if after["blocked"] else "user_unblocked") \
             if before["blocked"] != after["blocked"] else "user_changed"
@@ -98,6 +99,12 @@ def put_domain_settings(body: DomainSettings | None, request: Request, conn=Depe
     return pending or domain.get_settings(conn)
 
 
+@router.get("/rights/matrix", response_model=list[MatrixUser], dependencies=[need("users.view")])
+def rights_matrix(conn=Depends(get_conn)):
+    """«Кто что может»: действующие пользователи и их итоговые права."""
+    return rights.matrix(conn)
+
+
 @router.get("/rights", response_model=list[Right], dependencies=[need("users.view")])
 def list_rights():
     """Все права программы: раздел, действие, название — для таблицы прав."""
@@ -130,7 +137,8 @@ def _role_names(conn, ids) -> str:
 def _snap(conn, user_id: int) -> dict:
     """Пользователь для истории: без служебных полей входа."""
     u = users.get_user(conn, user_id)
-    return {k: u[k] for k in ("login", "full_name", "blocked", "roles", "overrides", "organizations", "warehouses")}
+    return {k: u[k] for k in ("login", "full_name", "blocked", "valid_until", "roles", "overrides", "organizations",
+                              "warehouses")}
 
 
 @router.post("/roles", response_model=Role, status_code=201, dependencies=[need("users.edit")])

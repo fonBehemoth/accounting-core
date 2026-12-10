@@ -20,7 +20,7 @@ import hashlib
 import math
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from . import rights as rights_
 from .errors import AccountingError
@@ -77,7 +77,7 @@ def _clean_login(login: str) -> str:
     return value
 
 
-_FIELDS = "id, login, full_name, blocked, is_owner, auth_kind, must_change_password, created_at, last_login, " \
+_FIELDS = "id, login, full_name, blocked, is_owner, auth_kind, must_change_password, valid_until, created_at, last_login, " \
           "password_hash IS NOT NULL AS has_password"
 
 
@@ -150,7 +150,12 @@ def setup_first_admin(conn, login: str, full_name: str, password: str) -> int:
         return uid
 
 
-def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bool | None = None) -> None:
+_KEEP = object()
+
+
+def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bool | None = None,
+                valid_until=_KEEP) -> None:
+    """valid_until — дата, до которой включительно действует доступ (None — бессрочно)."""
     with conn.transaction():
         had_manager = rights_.lock_access_changes(conn)
         get_user(conn, user_id)
@@ -160,6 +165,13 @@ def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bo
             conn.execute("UPDATE app_user SET full_name = %s WHERE id = %s", (full_name.strip(), user_id))
         if blocked and get_user(conn, user_id)["is_owner"]:
             raise UserError("Владельца заблокировать нельзя. Сначала владелец передаёт это звание другому")
+        if valid_until is not _KEEP:
+            if valid_until is not None:
+                if get_user(conn, user_id)["is_owner"]:
+                    raise UserError("У владельца не может быть срока доступа: подтверждать изменения будет некому")
+                if valid_until < date.today():
+                    raise UserError("Срок доступа уже прошёл. Чтобы закрыть доступ сейчас, заблокируйте пользователя")
+            conn.execute("UPDATE app_user SET valid_until = %s WHERE id = %s", (valid_until, user_id))
         if blocked is not None:
             conn.execute("UPDATE app_user SET blocked = %s WHERE id = %s", (blocked, user_id))
             if blocked:
@@ -268,6 +280,8 @@ def authenticate(conn, login: str, password: str, now: datetime | None = None, a
                              details={"login": login, "failures": n})
         elif row["blocked"]:
             raise AuthError("Пользователь заблокирован. Обратитесь к администратору")
+        elif row["valid_until"] is not None and row["valid_until"] < now.date():
+            raise AuthError(f"Срок доступа закончился {row['valid_until']:%d.%m.%Y}. Обратитесь к администратору")
         else:
             conn.execute("DELETE FROM login_throttle WHERE key IN (%s, %s)", (addr_key, login_key))
             conn.execute("UPDATE app_user SET last_login = %s WHERE id = %s", (now, row["id"]))
@@ -295,9 +309,23 @@ def session_user(conn, token: str | None) -> dict | None:
     row = conn.execute(
         "UPDATE user_session s SET last_seen = now() FROM app_user u "
         "WHERE s.token_hash = %s AND u.id = s.user_id AND NOT u.blocked "
-        "AND s.last_seen > now() - make_interval(hours => %s) RETURNING s.user_id",
+        "AND (u.valid_until IS NULL OR u.valid_until >= current_date) "
+        "AND s.last_seen > now() - make_interval(hours => %s) RETURNING s.user_id, s.view_as",
         (_token_hash(token), IDLE_HOURS)).fetchone()
-    return get_user(conn, row["user_id"]) if row else None
+    if row is None:
+        return None
+    user = get_user(conn, row["user_id"])
+    user["view_as"] = row["view_as"]
+    return user
+
+
+def set_view_as(conn, token: str, target_id: int | None) -> None:
+    """Включает (target_id) или выключает (None) просмотр «глазами пользователя» в этом сеансе."""
+    if target_id is not None:
+        target = get_user(conn, target_id)
+        if target["blocked"]:
+            raise UserError("Пользователь заблокирован: смотреть его глазами незачем")
+    conn.execute("UPDATE user_session SET view_as = %s WHERE token_hash = %s", (target_id, _token_hash(token)))
 
 
 def end_session(conn, token: str | None) -> None:
