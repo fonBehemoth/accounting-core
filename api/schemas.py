@@ -23,6 +23,52 @@ class Product(CatalogItem):
     vat_rate_id: int | None
 
 
+class WarehouseIn(CatalogItemIn):
+    price_kind_id: int | None = None  # по каким ценам продаёт склад; пусто — вид цен по умолчанию
+
+
+class Warehouse(CatalogItem):
+    price_kind_id: int | None
+
+
+class PriceKindIn(BaseModel):
+    name: str
+    includes_vat: bool = True
+
+
+class PriceKind(PriceKindIn):
+    id: int
+    is_default: bool
+    deletion_mark: bool
+
+
+class PriceIn(BaseModel):
+    price_kind_id: int
+    product_id: int
+    price_date: date
+    price: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+
+
+class PriceRow(BaseModel):
+    product_id: int
+    code: str
+    product: str
+    price_date: date
+    price: Decimal
+
+
+class PriceHistoryRow(BaseModel):
+    price_date: date
+    price: Decimal
+
+
+class SalePrice(BaseModel):
+    price: Decimal
+    includes_vat: bool
+    price_kind_id: int
+    price_kind: str
+
+
 class OrganizationIn(BaseModel):
     name: str
     prefix: str | None = None  # пусто — программа подберёт по названию
@@ -213,7 +259,7 @@ class MarkIn(BaseModel):
 
 
 class MarkedObject(BaseModel):
-    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency", "vat_rate"]
+    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency", "vat_rate", "price_kind"]
     id: int
     title: str  # вид объекта: «Документ», «Товар»...
     name: str

@@ -85,7 +85,7 @@ def get_item(conn, kind: str, item_id: int) -> dict:
 
 
 def _fields(kind: str) -> str:
-    return "id, code, name, deletion_mark" + (", vat_rate_id" if kind == "product" else "")
+    return "id, code, name, deletion_mark" + (", vat_rate_id" if kind == "product" else ", price_kind_id")
 
 
 def set_product_vat_rate(conn, product_id: int, vat_rate_id: int | None) -> None:

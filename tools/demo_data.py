@@ -6,7 +6,7 @@
 """
 from datetime import datetime
 
-from core import catalogs, counterparties, currencies, db, organizations, vat
+from core import catalogs, counterparties, currencies, db, organizations, prices, vat
 from core import documents as docs
 from core.documents import ISSUE, PURCHASE, RECEIPT, SALE, Line
 
@@ -33,6 +33,13 @@ def main():
     import_supplier = counterparties.create_counterparty(conn, "Keller Kaffee GmbH", "DE811234567", country="DE")
     counterparties.set_prices_include_vat(conn, customer, True)  # ФОП-покупателю цены называем с НДС
     catalogs.set_product_vat_rate(conn, tea, next(r["id"] for r in vat.list_rates(conn) if r["name"] == "7%"))
+
+    retail = prices.create_kind(conn, "Розничная")                      # с НДС, по умолчанию
+    wholesale = prices.create_kind(conn, "Оптовая", includes_vat=False)
+    for product, r, w in ((coffee, 540, 420), (tea, "149.80", 120), (sugar, 72, 55)):
+        prices.set_price(conn, retail, product, datetime(2026, 12, 1).date(), r)
+        prices.set_price(conn, wholesale, product, datetime(2026, 12, 1).date(), w)
+    prices.set_price(conn, retail, coffee, datetime(2026, 12, 8).date(), 560)
 
     def doc(kind, day, org, wh, lines, post=True, **kw):
         kw.setdefault("counterparty_id", {PURCHASE: supplier, SALE: customer}.get(kind))

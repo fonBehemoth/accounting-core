@@ -219,3 +219,19 @@ def test_organization_cost_method(client):
     org = client.post("/api/organizations", json={"name": "Dubois Trade", "cost_method": "fifo"}).json()
     assert org["cost_method"] == "fifo"
     assert client.put(f"/api/organizations/{org['id']}", json={"name": "Dubois Trade", "cost_method": "lifo"}).status_code == 422
+
+
+def test_prices_api(client, ids):
+    kind = client.post("/api/price-kinds", json={"name": "Розничная"}).json()
+    assert kind["is_default"] is True and kind["includes_vat"] is True
+    assert client.post("/api/prices", json={"price_kind_id": kind["id"], "product_id": ids["coffee"],
+                                           "price_date": "2026-12-01", "price": "540"}).status_code == 204
+    rows = client.get("/api/prices", params={"price_kind_id": kind["id"], "on": "2026-12-31"}).json()
+    assert rows[0]["price"] == "540.0000"
+    sp = client.get("/api/prices/sale-price", params={"warehouse_id": ids["wh"], "product_id": ids["coffee"],
+                                                      "on": "2026-12-02", "prices_include_vat": "false"}).json()
+    assert sp["price"] == "450.0000"
+    assert client.get("/api/prices/sale-price", params={"warehouse_id": ids["wh"], "product_id": ids["coffee"],
+                                                        "on": "2026-11-30"}).json() is None
+    wh = client.put(f"/api/warehouses/{ids['wh']}", json={"code": "WH-01", "name": "Main", "price_kind_id": kind["id"]})
+    assert wh.json()["price_kind_id"] == kind["id"]

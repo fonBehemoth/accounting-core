@@ -33,6 +33,7 @@
 | Экраны | `ui/index.html`, `ui/app.js` |
 | Нумерация документов и префиксы | `core/numbering.py` |
 | Себестоимость: средневзвешенная и ФИФО (по организации, складу, товару; пересчёт задним числом) | `core/register.py` (`recalc_costs`), поле `amount` в движениях и итогах |
+| Виды цен и продажные цены по датам, подстановка цены в реализацию | `core/prices.py`, таблицы `catalog_price_kind`, `product_price` |
 | Ставки НДС, цены и суммы документов, расчёт НДС | `core/vat.py`, `core/pricing.py`, таблица `catalog_vat_rate` |
 | Валюты и курсы, основная валюта страны | `core/currencies.py`, таблицы `catalog_currency`, `currency_rate` |
 | Пометка на удаление и удаление помеченных | `core/deletion.py`, поле `deletion_mark` во всех таблицах объектов |

@@ -33,6 +33,16 @@ CREATE TABLE catalog_vat_rate (
 );
 CREATE UNIQUE INDEX catalog_vat_rate_default ON catalog_vat_rate (is_default) WHERE is_default;
 
+-- Виды цен (как в 1С): «Розничная», «Оптовая»... includes_vat — цены этого вида указаны с НДС.
+CREATE TABLE catalog_price_kind (
+    id           bigserial PRIMARY KEY,
+    name         varchar(50) NOT NULL UNIQUE,
+    includes_vat boolean NOT NULL DEFAULT true,
+    is_default   boolean NOT NULL DEFAULT false,
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+CREATE UNIQUE INDEX catalog_price_kind_default ON catalog_price_kind (is_default) WHERE is_default;
+
 -- Справочник «Товары». vat_rate_id — ставка НДС по умолчанию (пусто — общая ставка по умолчанию).
 CREATE TABLE catalog_product (
     id          bigserial PRIMARY KEY,
@@ -42,11 +52,13 @@ CREATE TABLE catalog_product (
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
--- Справочник «Склады»
+-- Справочник «Склады». price_kind_id — по каким ценам продаёт этот склад (магазин);
+-- пусто — вид цен по умолчанию.
 CREATE TABLE catalog_warehouse (
     id          bigserial PRIMARY KEY,
     code        varchar(20)  NOT NULL UNIQUE,
     name        varchar(150) NOT NULL,
+    price_kind_id bigint REFERENCES catalog_price_kind(id),
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
@@ -166,6 +178,15 @@ CREATE TABLE reg_stock_totals (
     PRIMARY KEY (organization_id, warehouse_id, product_id, month)
 );
 CREATE INDEX reg_stock_totals_wh_pr ON reg_stock_totals (warehouse_id, product_id, month);
+
+-- Цены товаров по видам цен. Цена действует с price_date до следующей записи. В основной валюте.
+CREATE TABLE product_price (
+    price_kind_id bigint NOT NULL REFERENCES catalog_price_kind(id) ON DELETE CASCADE,
+    product_id    bigint NOT NULL REFERENCES catalog_product(id) ON DELETE CASCADE,
+    price_date    date   NOT NULL,
+    price         numeric(18,4) NOT NULL CHECK (price >= 0),
+    PRIMARY KEY (price_kind_id, product_id, price_date)
+);
 
 -- Настройки установки (страна и т. п.). Задаются при создании базы.
 CREATE TABLE settings (

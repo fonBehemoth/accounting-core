@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends
 
-from core import catalogs
+from core import catalogs, prices
 
 from ..deps import get_conn
-from ..schemas import CatalogItem, CatalogItemIn, Product, ProductIn
+from ..schemas import Product, ProductIn, Warehouse, WarehouseIn
 
 router = APIRouter(tags=["Справочники"])
 
@@ -30,17 +30,23 @@ def update_product(product_id: int, item: ProductIn, conn=Depends(get_conn)):
     return catalogs.get_item(conn, "product", product_id)
 
 
-@router.get("/warehouses", response_model=list[CatalogItem])
+@router.get("/warehouses", response_model=list[Warehouse])
 def list_warehouses(conn=Depends(get_conn)):
     return catalogs.list_warehouses(conn)
 
 
-@router.post("/warehouses", response_model=CatalogItem, status_code=201)
-def create_warehouse(item: CatalogItemIn, conn=Depends(get_conn)):
-    return catalogs.get_item(conn, "warehouse", catalogs.create_warehouse(conn, item.code, item.name))
+@router.post("/warehouses", response_model=Warehouse, status_code=201)
+def create_warehouse(item: WarehouseIn, conn=Depends(get_conn)):
+    with conn.transaction():
+        wh_id = catalogs.create_warehouse(conn, item.code, item.name)
+        prices.set_warehouse_kind(conn, wh_id, item.price_kind_id)
+    return catalogs.get_item(conn, "warehouse", wh_id)
 
 
-@router.put("/warehouses/{warehouse_id}", response_model=CatalogItem)
-def update_warehouse(warehouse_id: int, item: CatalogItemIn, conn=Depends(get_conn)):
-    catalogs.update_warehouse(conn, warehouse_id, item.code, item.name)
+@router.put("/warehouses/{warehouse_id}", response_model=Warehouse)
+def update_warehouse(warehouse_id: int, item: WarehouseIn, conn=Depends(get_conn)):
+    with conn.transaction():
+        catalogs.update_warehouse(conn, warehouse_id, item.code, item.name)
+        if "price_kind_id" in item.model_fields_set:
+            prices.set_warehouse_kind(conn, warehouse_id, item.price_kind_id)
     return catalogs.get_item(conn, "warehouse", warehouse_id)

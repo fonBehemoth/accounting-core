@@ -75,12 +75,17 @@ const markedSuffix = item => item.deletion_mark ? " — помечен на уд
 
 function catalogScreen(kind, title) {
   return async () => {
-    const withVat = kind === "products";  // у товара — ставка НДС по умолчанию
-    const [items, rates] = await Promise.all([api("GET", `/api/${kind}`), withVat ? api("GET", "/api/vat-rates") : []]);
-    const def = rates.find(r => r.is_default);
+    // У товара — ставка НДС по умолчанию, у склада — вид цен, по которым он продаёт.
+    const isProduct = kind === "products";
+    const field_ = isProduct ? "vat_rate_id" : "price_kind_id";
+    const [items, refs] = await Promise.all([api("GET", `/api/${kind}`),
+      api("GET", isProduct ? "/api/vat-rates" : "/api/price-kinds")]);
+    const def = refs.find(r => r.is_default);
+    const refTitle = isProduct ? "Ставка НДС" : "Вид цен продажи";
     const rateSelect = (value) => h("select", {}, h("option", { value: "" }, `по умолчанию (${def ? def.name : "—"})`),
-      selectable(rates, value).map(r => h("option", { value: r.id, selected: r.id === value }, r.name + markedSuffix(r))));
-    const extra = sel => withVat ? { vat_rate_id: sel.value ? Number(sel.value) : null } : {};
+      selectable(refs, value).map(r => h("option", { value: r.id, selected: r.id === value }, r.name + markedSuffix(r))));
+    const extra = sel => ({ [field_]: sel.value ? Number(sel.value) : null });
+    const withVat = true;
     const code = h("input", { placeholder: "Код" });
     const name = h("input", { placeholder: "Наименование", size: 40 });
     const rate = rateSelect(null);
@@ -91,7 +96,7 @@ function catalogScreen(kind, title) {
     const rows = items.map(it => {
       const c = h("input", { value: it.code });
       const n = h("input", { value: it.name, size: 40 });
-      const r = rateSelect(it.vat_rate_id);
+      const r = rateSelect(it[field_]);
       const save = () => guarded(async () => {
         await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value, ...extra(r) });
         route();
@@ -102,10 +107,10 @@ function catalogScreen(kind, title) {
     });
     app.replaceChildren(
       h("h1", {}, title),
-      h("div", { class: "toolbar" }, code, name, withVat ? field("Ставка НДС", rate) : "",
+      h("div", { class: "toolbar" }, code, name, withVat ? field(refTitle, rate) : "",
         h("button", { class: "primary", onclick: add }, "Добавить")),
       h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"),
-        withVat ? h("th", {}, "Ставка НДС") : "", h("th", {}, "")), rows),
+        withVat ? h("th", {}, refTitle) : "", h("th", {}, "")), rows),
     );
   };
 }
@@ -267,6 +272,76 @@ async function currencyRatesScreen(id) {
       rates.length ? rates.map(r => h("tr", {}, h("td", {}, fmtDate(r.rate_date)), h("td", { class: "num" }, fmtRate(r.rate)),
         h("td", { class: "num" }, r.multiplicity), h("td", {}, h("button", { onclick: del(r) }, "Удалить"))))
         : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Курсов нет"))),
+  );
+}
+
+// ---------- Цены ----------
+
+async function pricesScreen(params) {
+  const kinds = await api("GET", "/api/price-kinds");
+  const name = h("input", { placeholder: "Новый вид цен, например «Розничная»", size: 34 });
+  const inclNew = h("input", { type: "checkbox", checked: true });
+  const addKind = () => guarded(async () => {
+    await api("POST", "/api/price-kinds", { name: name.value, includes_vat: inclNew.checked }); route();
+  });
+  const kindRows = kinds.map(k => {
+    const n = h("input", { value: k.name, size: 24 });
+    const incl = h("input", { type: "checkbox", checked: k.includes_vat });
+    const save = () => guarded(async () => {
+      await api("PUT", `/api/price-kinds/${k.id}`, { name: n.value, includes_vat: incl.checked }); route();
+    });
+    const makeDefault = () => guarded(async () => { await api("POST", `/api/price-kinds/${k.id}/default`); route(); });
+    return h("tr", { class: k.deletion_mark ? "marked" : "" }, h("td", {}, n),
+      h("td", {}, h("label", { class: "inline" }, incl, "цены с НДС")),
+      h("td", {}, k.is_default ? h("strong", {}, "по умолчанию") : h("button", { onclick: makeDefault }, "Сделать по умолчанию")),
+      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", k.is_default ? "" : markButton("price-kinds", k)));
+  });
+  const active = selectable(kinds);
+  const kindId = Number(params.get("kind")) || (active[0] && active[0].id);
+  const kindSel = h("select", {}, active.map(k => h("option", { value: k.id, selected: k.id === kindId }, k.name)));
+  const on = h("input", { type: "date", value: params.get("on") || today() });
+  const reload = () => { location.hash = `#/prices?kind=${kindSel.value}&on=${on.value}`; };
+  kindSel.addEventListener("change", reload);
+  on.addEventListener("change", reload);
+  let table = h("p", { class: "muted" }, "Добавьте вид цен, чтобы вводить цены.");
+  if (kindId) {
+    const [products, current] = await Promise.all([api("GET", "/api/products"),
+      api("GET", `/api/prices?price_kind_id=${kindId}&on=${on.value}`)]);
+    const byProduct = Object.fromEntries(current.map(r => [r.product_id, r]));
+    const inputs = [];
+    const rows = selectable(products).map(p => {
+      const cur = byProduct[p.id];
+      const inp = h("input", { type: "number", step: "0.01", min: "0", size: 10, placeholder: "новая цена" });
+      inputs.push([p, inp]);
+      return h("tr", {}, h("td", {}, `${p.name} (${p.code})`),
+        h("td", { class: "num" }, cur ? fmtMoney(cur.price) : h("span", { class: "muted" }, "нет цены")),
+        h("td", {}, cur ? fmtDate(cur.price_date) : ""), h("td", {}, inp));
+    });
+    const saveAll = () => guarded(async () => {
+      const changed = inputs.filter(([, inp]) => inp.value !== "");
+      if (!changed.length) throw new Error("Введите новые цены в последнем столбце");
+      for (const [p, inp] of changed) {
+        await api("POST", "/api/prices", { price_kind_id: kindId, product_id: p.id, price_date: on.value, price: inp.value });
+      }
+      route();
+    });
+    table = [
+      h("table", {}, h("tr", {}, h("th", {}, "Товар"), h("th", { class: "num" }, "Цена на дату"), h("th", {}, "Действует с"),
+        h("th", {}, `Новая цена с ${fmtDate(on.value)}`)), rows),
+      h("div", { class: "toolbar" }, h("button", { class: "primary", onclick: saveAll }, `Записать новые цены с ${fmtDate(on.value)}`)),
+    ];
+  }
+  app.replaceChildren(
+    h("h1", {}, "Цены"),
+    h("p", { class: "muted" }, "Вид цен — набор цен на товары по датам («Розничная», «Оптовая», цены отдельного магазина). " +
+      "Цена действует с указанной даты до следующей. У склада (магазина) можно указать вид цен, по которым он продаёт; " +
+      "из него цена подставляется в реализацию."),
+    h("table", {}, h("tr", {}, h("th", {}, "Вид цен"), h("th", {}, ""), h("th", {}, ""), h("th", {}, "")), kindRows),
+    h("div", { class: "toolbar" }, name, h("label", { class: "inline" }, inclNew, "цены с НДС"),
+      h("button", { onclick: addKind }, "Добавить вид цен")),
+    h("h2", {}, "Цены товаров"),
+    h("div", { class: "toolbar" }, field("Вид цен", kindSel), field("На дату", on)),
+    h("div", {}, table),
   );
 }
 
@@ -450,6 +525,15 @@ async function documentScreen(id, newType) {
       h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); recalc(); } }, "Удалить")));
     tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value,
       price: withPrices ? price.value : null, vat_rate_id: withVat && rate.value ? Number(rate.value) : null });
+    // В реализации цена подставляется из цен склада (если пользователь её ещё не ввёл).
+    if (doc.doc_type === "sale") prod.addEventListener("change", async () => {
+      if (price.value !== "" || !prod.value || !wh.value) return;
+      try {
+        const sp = await api("GET", `/api/prices/sale-price?warehouse_id=${wh.value}&product_id=${prod.value}` +
+          `&on=${date.value.slice(0, 10)}&prices_include_vat=${incl.checked}`);
+        if (sp && price.value === "") { price.value = Number(sp.price); recalc(); }
+      } catch (e) { /* цены нет — пользователь введёт сам */ }
+    });
     tr.show = (l) => { amount.textContent = l ? fmtMoney(l.amount) : ""; vatCell.textContent = l ? fmtMoney(l.vat_amount) : ""; };
     linesBody.append(tr);
     renumber();
@@ -680,6 +764,7 @@ async function route() {
     else if (parts[0] === "deletion") await deletionScreen();
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
+    else if (parts[0] === "prices") await pricesScreen(params);
     else if (parts[0] === "currency") await currencyRatesScreen(Number(parts[1]));
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));

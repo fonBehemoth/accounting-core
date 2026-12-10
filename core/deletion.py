@@ -7,7 +7,7 @@
    не ссылается. Сначала удаляются документы, затем элементы справочников. Что удалить
    нельзя — остаётся с пометкой, а в отчёте сказано почему.
 """
-from . import currencies, documents, vat
+from . import currencies, documents, prices, vat
 from .errors import AccountingError
 
 # вид объекта -> (таблица, название вида, поле с наименованием)
@@ -18,6 +18,7 @@ CATALOGS = {
     "product": ("catalog_product", "Товар", "name"),
     "currency": ("catalog_currency", "Валюта", "name"),
     "vat_rate": ("catalog_vat_rate", "Ставка НДС", "name"),
+    "price_kind": ("catalog_price_kind", "Вид цен", "name"),
 }
 KINDS = set(CATALOGS) | {"document"}
 
@@ -33,6 +34,7 @@ _REFERENCES = {
 # Ссылки из других справочников: вид -> (запрос наименований, как назвать в причине).
 _CATALOG_REFERENCES = {
     "vat_rate": ("SELECT name FROM catalog_product WHERE vat_rate_id = %s ORDER BY name", "указана в товарах"),
+    "price_kind": ("SELECT name FROM catalog_warehouse WHERE price_kind_id = %s ORDER BY name", "указан у складов"),
 }
 
 _TOTALS_COLUMN = {"organization": "organization_id", "warehouse": "warehouse_id", "product": "product_id"}
@@ -54,6 +56,8 @@ def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
         raise DeletionError("Основную валюту нельзя пометить на удаление")
     if kind == "vat_rate" and mark and vat.get_rate(conn, object_id)["is_default"]:
         raise DeletionError("Ставку НДС по умолчанию нельзя пометить на удаление — сначала назначьте другую")
+    if kind == "price_kind" and mark and prices.get_kind(conn, object_id)["is_default"]:
+        raise DeletionError("Вид цен по умолчанию нельзя пометить на удаление — сначала назначьте другой")
     cur = conn.execute(f"UPDATE {table} SET deletion_mark = %s WHERE id = %s", (mark, object_id))
     if cur.rowcount == 0:
         raise DeletionError(f"{title} {object_id} не найден(а)")
