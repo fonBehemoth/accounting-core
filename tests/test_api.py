@@ -260,3 +260,18 @@ def test_retail_method_api(client, ids):
     issue = doc(client, ids, "issue", 6, 4).json()
     ln = issue["lines"][0]
     assert (ln["retail_value"], ln["retail_vat"], ln["retail_margin"], ln["cost"]) == ("72.00", "12.00", "20.00", "40.00")
+
+
+def test_revaluation_preview_shows_impairment(client, ids):
+    org_id = client.get("/api/organizations").json()[0]["id"]
+    client.put(f"/api/organizations/{org_id}", json={"name": "Keller Logistics", "cost_method": "retail"})
+    kind = client.post("/api/price-kinds", json={"name": "Розничная"}).json()
+    client.post("/api/prices", json={"price_kind_id": kind["id"], "product_id": ids["coffee"],
+                                     "price_date": "2026-12-01", "price": "15"})
+    doc(client, ids, "receipt", 1, 10)                                   # себестоимость 10
+    r = client.post("/api/documents/calculate", json={
+        "doc_type": "revaluation", "doc_date": "2026-12-05T08:00:00", "warehouse_id": ids["wh"],
+        "organization_id": org_id,
+        "lines": [{"product_id": ids["coffee"], "quantity": "10", "old_price": "15", "price": "9"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["lines"][0]["loss"] == "25.00"                     # 9 без НДС = 7.50; 10 × 2.50

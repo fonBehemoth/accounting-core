@@ -574,8 +574,12 @@ async function documentScreen(id, newType) {
     if (!withPrices) { totals.replaceChildren(); return; }
     if (!d || d.amount == null) { totals.replaceChildren(h("span", { class: "muted" }, "Итоги появятся, когда в строках будут товар, количество и цена")); return; }
     if (isReval) {
+      const loss = d.lines.reduce((s, l) => s + Number(l.loss || 0), 0);
       totals.replaceChildren(h("strong", {}, `Сумма переоценки: ${fmtMoney(d.amount)} ${d.currency}` +
-        (Number(d.amount) < 0 ? " (уценка)" : ""))); return;
+        (Number(d.amount) < 0 ? " (уценка)" : "")),
+        loss ? h("div", { class: "notice" }, `Уценка ниже себестоимости: потеря от обесценения ${fmtMoney(loss)} ${d.currency}. ` +
+          "Эта часть не уменьшает наценку, а списывается в расходы (уменьшает себестоимость остатка).") : "");
+      return;
     }
     const parts = [`Итого: ${fmtMoney(d.amount)} ${d.currency}`];
     if (withVat) parts.push(d.prices_include_vat ? `в т. ч. НДС ${fmtMoney(d.vat_amount)}` : `НДС ${fmtMoney(d.vat_amount)} (сверху)`);

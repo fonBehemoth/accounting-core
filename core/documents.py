@@ -312,7 +312,7 @@ def get_document(conn, doc_id: int) -> dict:
         "SELECT l.line_no, l.product_id, l.quantity, l.price, l.old_price, l.vat_rate_id, l.amount, l.vat_amount, "
         "l.net_amount, l.net_base, l.vat_base, m.amount - coalesce(r.vat, 0) - coalesce(r.margin, 0) AS cost, "
         "CASE WHEN r.recorder_id IS NOT NULL THEN m.amount END AS retail_value, "
-        "r.vat AS retail_vat, r.margin AS retail_margin "
+        "r.vat AS retail_vat, r.margin AS retail_margin, l.loss "
         "FROM document_line l LEFT JOIN reg_stock_movement m "
         "ON m.recorder_id = l.document_id AND m.line_no = l.line_no "
         "LEFT JOIN reg_retail_movement r ON r.recorder_id = l.document_id AND r.line_no = l.line_no "
@@ -421,7 +421,8 @@ def _recalculate(conn, doc_id: int, check_marks: bool = False, keep_rates=frozen
     """
     doc = conn.execute("SELECT * FROM document WHERE id = %s", (doc_id,)).fetchone()
     lines = conn.execute(
-        "SELECT l.line_no, l.quantity, l.price, l.old_price, l.vat_rate_id, p.vat_rate_id AS product_rate, p.name "
+        "SELECT l.line_no, l.product_id, l.quantity, l.price, l.old_price, l.vat_rate_id, "
+        "p.vat_rate_id AS product_rate, p.name "
         "FROM document_line l JOIN catalog_product p ON p.id = l.product_id "
         "WHERE l.document_id = %s ORDER BY l.line_no", (doc_id,)).fetchall()
     kind = doc["doc_type"]
@@ -480,7 +481,9 @@ def _recalculate_revaluation(conn, doc, lines) -> None:
         raise DocumentError(f"Переоценка оформляется только в основной валюте ({base['code']})")
     if doc["prices_include_vat"] or any(ln["vat_rate_id"] for ln in lines):
         raise DocumentError("В переоценке ставка НДС не указывается: НДС выделяется по ставке товара")
-    amounts = []
+    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
+                         (doc["organization_id"],)).fetchone()["vat_payer"]
+    amounts, losses = [], []
     for ln in lines:
         where = f"Строка {ln['line_no']} («{ln['name']}»)"
         if ln["price"] is None or ln["old_price"] is None:
@@ -488,13 +491,39 @@ def _recalculate_revaluation(conn, doc, lines) -> None:
         if ln["price"] == ln["old_price"]:
             raise DocumentError(f"{where}: новая цена равна старой — строка не нужна")
         amounts.append(pricing.round_money(ln["quantity"] * (ln["price"] - ln["old_price"]), base["decimals"]))
+        losses.append(_impairment(conn, doc, ln, payer, base["decimals"]))
     with conn.cursor() as cur:
         cur.executemany(
             "UPDATE document_line SET amount = %s, vat_amount = NULL, net_amount = NULL, net_base = %s, "
-            "vat_base = NULL WHERE document_id = %s AND line_no = %s",
-            [(a, a, doc["id"], ln["line_no"]) for a, ln in zip(amounts, lines)])
+            "vat_base = NULL, loss = %s WHERE document_id = %s AND line_no = %s",
+            [(a, a, loss, doc["id"], ln["line_no"]) for a, loss, ln in zip(amounts, losses, lines)])
     conn.execute("UPDATE document SET currency_rate = 1, currency_multiplicity = 1, amount = %s, "
                  "vat_amount = NULL WHERE id = %s", (sum(amounts), doc["id"]))
+
+
+def _impairment(conn, doc, ln, payer: bool, decimals: int) -> Decimal:
+    """Уценка ниже себестоимости: потеря от обесценения строки переоценки.
+
+    Себестоимость единицы — средняя закупочная товара на складе организации (по приходам
+    до дня переоценки включительно, кроме самой переоценки). Сравнивается с ценой продажи без НДС:
+    потеря = количество × (меньшая из себестоимости и старой цены без НДС − новая цена без НДС), если > 0.
+    Нет приходов — потеря не считается.
+    """
+    row = conn.execute(
+        "SELECT sum(s.amount - r.vat - r.margin) AS cost, sum(s.quantity) AS qty "
+        "FROM reg_retail_movement r JOIN reg_stock_movement s "
+        "ON s.recorder_id = r.recorder_id AND s.line_no = r.line_no "
+        "WHERE r.kind = 'receipt' AND r.organization_id = %s AND r.warehouse_id = %s AND r.product_id = %s "
+        "AND r.period <= %s AND r.recorder_id <> %s",
+        (doc["organization_id"], doc["warehouse_id"], ln["product_id"], doc["doc_day"], doc["id"])).fetchone()
+    if not row["qty"]:
+        return Decimal(0)
+    unit_cost = row["cost"] / row["qty"]
+    percent = _product_vat_percent(conn, ln["product_id"]) if payer else Decimal(0)
+    old_net = ln["old_price"] * 100 / (100 + percent)
+    new_net = ln["price"] * 100 / (100 + percent)
+    loss = ln["quantity"] * (min(unit_cost, old_net) - new_net)
+    return pricing.round_money(max(loss, Decimal(0)), decimals)
 
 
 def _line_rates(conn, doc, lines, check_marks: bool, keep_rates) -> list[dict]:
@@ -546,8 +575,12 @@ def _retail_movement(conn, doc, m: register.Movement, payer: bool) -> register.M
         retail = pricing.round_money(m.quantity * price["price"], decimals)
     percent = _product_vat_percent(conn, m.product_id) if payer else Decimal(0)
     vat_part = pricing.round_money(retail * percent / (100 + percent), decimals)
-    return replace(m, amount=retail, retail_vat=vat_part, retail_margin=retail - vat_part - m.amount
-                   if doc["doc_type"] != REVALUATION else retail - vat_part)
+    if doc["doc_type"] == REVALUATION:
+        # Уценка ниже себестоимости: эта часть — потеря от обесценения, она уменьшает себестоимость
+        # остатка, а не наценку: наценка меняется на (разница − НДС + потеря).
+        loss = m.retail_loss
+        return replace(m, amount=retail, retail_vat=vat_part, retail_margin=retail - vat_part + loss)
+    return replace(m, amount=retail, retail_vat=vat_part, retail_margin=retail - vat_part - m.amount)
 
 
 def _product_vat_percent(conn, product_id: int) -> Decimal:
@@ -574,6 +607,10 @@ def _post(conn, doc_id: int) -> None:
         for ln in doc["lines"]
     ]
     if org["cost_method"] == "retail":
+        if doc["doc_type"] == REVALUATION:  # себестоимость товара могла измениться — потерю считаем заново
+            _recalculate(conn, doc_id)
+            doc = get_document(conn, doc_id)
+            movements = [replace(m, retail_loss=ln["loss"]) for m, ln in zip(movements, doc["lines"])]
         movements = [_retail_movement(conn, doc, m, payer) for m in movements]
     register.write_movements(conn, doc_id, movements)
     conn.execute("UPDATE document SET posted = true WHERE id = %s", (doc_id,))

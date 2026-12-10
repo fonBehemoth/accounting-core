@@ -60,6 +60,7 @@ class Movement:
     # (у прихода и переоценки — из документа; у расхода считает регистр).
     retail_vat: Decimal | None = None
     retail_margin: Decimal | None = None
+    retail_loss: Decimal = Decimal(0)  # переоценка: потеря от обесценения (уценка ниже себестоимости)
 
     @property
     def key(self) -> Key:
@@ -161,12 +162,12 @@ def write_movements(conn: psycopg.Connection, recorder_id: int, movements: list[
             )
             cur.executemany(
                 "INSERT INTO reg_retail_movement (recorder_id, line_no, period, kind, organization_id, "
-                "warehouse_id, product_id, vat, margin) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "warehouse_id, product_id, vat, margin, loss) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 [
                     (recorder_id, i, m.period,
                      EXPENSE if m.movement == EXPENSE else ("revaluation" if m.quantity == 0 else RECEIPT),
                      m.organization_id, m.warehouse_id, m.product_id,
-                     m.retail_vat, m.retail_margin or 0)
+                     m.retail_vat, m.retail_margin or 0, m.retail_loss)
                     for i, m in enumerate(movements, start=1) if m.retail_vat is not None
                 ],
             )

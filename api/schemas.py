@@ -214,6 +214,7 @@ class Line(BaseModel):
     retail_value: Decimal | None = None
     retail_vat: Decimal | None = None
     retail_margin: Decimal | None = None
+    loss: Decimal | None = None  # переоценка: уценка ниже себестоимости — потеря от обесценения
 
 
 class Document(BaseModel):

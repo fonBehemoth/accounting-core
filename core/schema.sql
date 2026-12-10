@@ -136,6 +136,8 @@ CREATE TABLE document_line (
     -- Цена и суммы (в валюте документа); у списания пусто — себестоимость считает программа.
     price       numeric(18,4) CHECK (price >= 0),  -- в переоценке — новая цена продажи
     old_price   numeric(18,4) CHECK (old_price >= 0),  -- только в переоценке: старая цена продажи
+    -- Только в переоценке: часть уценки ниже себестоимости — потеря от обесценения (в основной валюте).
+    loss        numeric(15,2),
     vat_rate_id bigint REFERENCES catalog_vat_rate(id),
     amount      numeric(15,2),  -- количество × цена (с НДС или без — как цены в документе)
     vat_amount  numeric(15,2),
@@ -183,6 +185,8 @@ CREATE TABLE reg_retail_movement (
     product_id   bigint    NOT NULL REFERENCES catalog_product(id),
     vat          numeric(15,2) NOT NULL DEFAULT 0,
     margin       numeric(15,2) NOT NULL DEFAULT 0,
+    -- Переоценка: уценка ниже себестоимости — потеря от обесценения (уменьшает себестоимость остатка).
+    loss         numeric(15,2) NOT NULL DEFAULT 0,
     PRIMARY KEY (recorder_id, line_no)
 );
 CREATE INDEX reg_retail_movement_dims ON reg_retail_movement (organization_id, warehouse_id, period);

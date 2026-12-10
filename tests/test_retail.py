@@ -138,12 +138,29 @@ def test_revaluation_fill_and_post(conn, shop):
     assert line(conn, i) == (D("1500.00"), D("250.00"), D("450.00"), D("800.00"))
 
 
-def test_markdown(conn, shop):
+def test_markdown_within_margin(conn, shop):
     receive(conn, shop, 1, 10, 80)
-    docs.create_document(conn, REVALUATION, None, d(5), shop["main"],
-                         [Line(shop["coffee"], 10, 90, old_price=120)], post=True)
+    rv = docs.create_document(conn, REVALUATION, None, d(5), shop["main"],
+                              [Line(shop["coffee"], 10, 108, old_price=120)], post=True)
+    assert docs.get_document(conn, rv)["lines"][0]["loss"] == 0      # 108 без НДС = 90 > себестоимости 80
     [row] = reg.retail_balances(conn)
-    assert (row["retail"], row["vat"], row["margin"], row["cost"]) == (900, 150, -50, 800)
+    assert (row["retail"], row["vat"], row["margin"], row["cost"]) == (1080, 180, 100, 800)
+
+
+def test_markdown_below_cost_is_impairment(conn, shop):
+    receive(conn, shop, 1, 10, 80)
+    rv = docs.create_document(conn, REVALUATION, None, d(5), shop["main"],
+                              [Line(shop["coffee"], 10, 90, old_price=120)], post=True)
+    # Новая цена без НДС 75 ниже себестоимости 80: потеря 10 × 5 = 50; наценка уходит в ноль, не в минус.
+    assert docs.get_document(conn, rv)["lines"][0]["loss"] == D("50.00")
+    [row] = reg.retail_balances(conn)
+    assert (row["retail"], row["vat"], row["margin"], row["cost"]) == (900, 150, 0, 750)
+    # Вторая уценка: старая цена уже ниже себестоимости — потеря вся уценка без НДС.
+    rv2 = docs.create_document(conn, REVALUATION, None, d(6), shop["main"],
+                               [Line(shop["coffee"], 10, 60, old_price=90)], post=True)
+    assert docs.get_document(conn, rv2)["lines"][0]["loss"] == D("250.00")
+    i = issue(conn, shop, 7, 10)
+    assert line(conn, i) == (D("600.00"), D("100.00"), D("0.00"), D("500.00"))
 
 
 def test_revaluation_rules(conn, shop):
