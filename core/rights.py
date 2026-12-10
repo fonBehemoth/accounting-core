@@ -32,6 +32,9 @@ SPECIAL = {
     "special.see_sums": "Видеть суммы и цены",
     "special.see_cost": "Видеть себестоимость и наценку",
     "special.closed_period": "Изменение в закрытом периоде",
+    # Выгрузка списков (в файл) — отдельное право: каждая выгрузка пишется в историю
+    # (требование «Защиты программы»). Сама выгрузка появится вместе с первыми отчётами.
+    "special.export": "Выгружать списки",
 }
 
 
@@ -86,9 +89,9 @@ BUILTIN_ROLES = {
                     _REF_VIEW | _all(["issue"], _DOC_WORK)
                     | {"purchase.view", "sale.view", "receipt.view", "counterparties.view"}),
     "director": ("Руководитель", "Смотрит всё, включая себестоимость и прибыль; ничего не меняет",
-                 _VIEW_ALL | {"special.see_sums", "special.see_cost"}),
+                 _VIEW_ALL | {"special.see_sums", "special.see_cost", "special.export"}),
     "auditor": ("Аудитор", "Только просмотр. Доступ выдаётся на срок",
-                _VIEW_ALL | {"special.see_sums", "special.see_cost"}),
+                _VIEW_ALL | {"special.see_sums", "special.see_cost", "special.export"}),
 }
 
 
