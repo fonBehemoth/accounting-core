@@ -176,7 +176,7 @@ def test_balances_list_skips_zero(conn, data):
     receipt(conn, data, "R-2", 1, 3, product="tea")
     assert reg.balances(conn) == [
         {"organization_id": data["org"], "warehouse_id": data["main"], "product_id": data["tea"],
-         "balance": 3},
+         "balance": 3, "amount": 30},
     ]
 
 
@@ -190,6 +190,7 @@ def test_turnovers(conn, data):
     assert reg.turnovers(conn, day(10), day(20)) == [{
         "organization_id": data["org"], "warehouse_id": data["main"], "product_id": data["coffee"],
         "opening": 8, "receipt": 5, "expense": 5, "closing": 8,
+        "opening_amount": 80, "receipt_amount": 50, "expense_amount": 50, "closing_amount": 80,
     }]
 
 

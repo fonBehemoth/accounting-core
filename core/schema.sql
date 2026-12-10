@@ -138,6 +138,9 @@ CREATE TABLE reg_stock_movement (
     warehouse_id bigint    NOT NULL REFERENCES catalog_warehouse(id),
     product_id   bigint    NOT NULL REFERENCES catalog_product(id),
     quantity     numeric(15,3) NOT NULL CHECK (quantity > 0),
+    -- Стоимость в основной валюте. Приход — из документа; расход — по средней себестоимости
+    -- на момент документа (считает регистр, пересчитывает при изменениях задним числом).
+    amount       numeric(15,2) NOT NULL DEFAULT 0,
     PRIMARY KEY (recorder_id, line_no)
 );
 CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (organization_id, warehouse_id, product_id, period);
@@ -156,6 +159,8 @@ CREATE TABLE reg_stock_totals (
     product_id   bigint NOT NULL REFERENCES catalog_product(id),
     receipt      numeric(18,3) NOT NULL DEFAULT 0,
     expense      numeric(18,3) NOT NULL DEFAULT 0,
+    receipt_amount numeric(18,2) NOT NULL DEFAULT 0,
+    expense_amount numeric(18,2) NOT NULL DEFAULT 0,
     PRIMARY KEY (organization_id, warehouse_id, product_id, month)
 );
 CREATE INDEX reg_stock_totals_wh_pr ON reg_stock_totals (warehouse_id, product_id, month);

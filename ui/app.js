@@ -399,6 +399,8 @@ async function documentScreen(id, newType) {
   };
   const withPrices = WITH_PRICES.includes(doc.doc_type);
   const withVat = WITH_VAT.includes(doc.doc_type);
+  // Себестоимость расхода видна у проведённой реализации и списания.
+  const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type);
 
   const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
@@ -436,8 +438,10 @@ async function documentScreen(id, newType) {
       selectable(rates, ln.vat_rate_id).map(r => h("option", { value: r.id, selected: r.id === ln.vat_rate_id }, r.name + markedSuffix(r))));
     const amount = h("td", { class: "num" }, ln.amount != null ? fmtMoney(ln.amount) : "");
     const vatCell = h("td", { class: "num" }, ln.vat_amount != null ? fmtMoney(ln.vat_amount) : "");
+    const costCell = h("td", { class: "num money" }, ln.cost != null ? fmtMoney(ln.cost) : "");
     const tr = h("tr", {}, h("td", { class: "num" }), h("td", {}, prod), h("td", {}, qty),
       withPrices ? [h("td", {}, price), amount] : "", withVat ? [h("td", {}, rate), vatCell] : "",
+      showCost ? costCell : "",
       h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); recalc(); } }, "Удалить")));
     tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value,
       price: withPrices ? price.value : null, vat_rate_id: withVat && rate.value ? Number(rate.value) : null });
@@ -476,7 +480,14 @@ async function documentScreen(id, newType) {
       parts.push(`курс ${fmtRate(d.currency_rate)}` + (d.currency_multiplicity > 1 ? ` за ${d.currency_multiplicity}` : "") +
         `, в ${base.code}: ${fmtMoney(inBase)}`);
     }
-    totals.replaceChildren(h("strong", {}, parts.join(" · ")));
+    const out = [h("strong", {}, parts.join(" · "))];
+    if (showCost && d.lines.every(l => l.cost != null)) {
+      const costSum = d.lines.reduce((s, l) => s + Number(l.cost), 0);
+      const revenue = d.lines.reduce((s, l) => s + Number(l.net_base), 0);
+      out.push(h("div", { class: "muted" }, `Себестоимость: ${fmtMoney(costSum)} ${base.code} · ` +
+        `выручка без НДС: ${fmtMoney(revenue)} · валовая прибыль: ${fmtMoney(revenue - costSum)} ${base.code}`));
+    }
+    totals.replaceChildren(...out);
   };
   // Суммы и НДС считает программа (сервер) — экран только показывает результат.
   let timer = null;
@@ -531,7 +542,8 @@ async function documentScreen(id, newType) {
     doc.doc_type === "receipt" ? h("p", { class: "muted" }, `Оприходование — в ${base.code}, без НДС; цена — учётная стоимость товара.`) : "",
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
       h("th", {}, "Количество"), withPrices ? [h("th", {}, "Цена"), h("th", { class: "num" }, "Сумма")] : "",
-      withVat ? [h("th", {}, "Ставка НДС"), h("th", { class: "num" }, "НДС")] : "", h("th", {}, ""))), linesBody),
+      withVat ? [h("th", {}, "Ставка НДС"), h("th", { class: "num" }, "НДС")] : "",
+      showCost ? h("th", { class: "num" }, `Себестоимость, ${base.code}`) : "", h("th", {}, ""))), linesBody),
     totals,
     h("div", { class: "toolbar" },
       h("button", { onclick: () => addLine() }, "+ Строка"),
@@ -549,6 +561,10 @@ async function documentScreen(id, newType) {
       ? h("p", { class: "muted" }, "Сначала заполните справочники «Организации», «Склады» и «Товары».") : "",
   );
   showTotals(id ? doc : null);
+  if (showCost && !withPrices) {  // списание: только себестоимость
+    const costSum = doc.lines.reduce((s, l) => s + Number(l.cost || 0), 0);
+    totals.replaceChildren(h("strong", {}, `Себестоимость списанного: ${fmtMoney(costSum)} ${base.code}`));
+  }
   if (marked) {  // помеченный документ только для просмотра
     app.querySelectorAll("input, select, button").forEach(el => {
       if (!["Снять пометку", "Назад"].includes(el.textContent)) el.disabled = true;
@@ -577,10 +593,13 @@ async function balancesScreen(params) {
     h("h1", {}, "Остатки товаров"),
     h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), field("Организация", org),
       h("button", { onclick: reload }, "Показать")),
-    h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток")),
+    h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток"),
+      h("th", { class: "num" }, "Стоимость"), h("th", { class: "num" }, "Средняя цена")),
       rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
-        h("td", { class: "num" }, fmtQty(r.balance))))
-        : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Остатков нет"))),
+        h("td", { class: "num" }, fmtQty(r.balance)), h("td", { class: "num" }, fmtMoney(r.amount)),
+        h("td", { class: "num" }, Number(r.balance) ? fmtMoney(r.amount / r.balance) : "")))
+        : h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Остатков нет"))),
+    h("p", { class: "muted" }, "Стоимость — в основной валюте, по средней себестоимости отдельно для каждой организации и склада."),
   );
 }
 
@@ -592,6 +611,7 @@ async function turnoversScreen(params) {
     (org.value ? `&organization_id=${org.value}` : ""));
   const reload = () => { location.hash = `#/turnovers?start=${start.value}&end=${end.value}&org=${org.value}`; };
   const n = v => h("td", { class: "num" }, fmtQty(v));
+  const m = v => h("td", { class: "num money" }, fmtMoney(v));
   app.replaceChildren(
     h("h1", {}, "Остатки и обороты"),
     h("div", { class: "toolbar" }, field("С", start), field("По", end), field("Организация", org),
@@ -599,9 +619,12 @@ async function turnoversScreen(params) {
     h("table", {},
       h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Нач. остаток"),
         h("th", { class: "num" }, "Приход"), h("th", { class: "num" }, "Расход"), h("th", { class: "num" }, "Кон. остаток")),
-      rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
-        n(r.opening), n(r.receipt), n(r.expense), n(r.closing)))
+      rows.length ? rows.flatMap(r => [
+        h("tr", {}, h("td", { rowspan: 2 }, r.organization), h("td", { rowspan: 2 }, r.warehouse), h("td", { rowspan: 2 }, r.product),
+          n(r.opening), n(r.receipt), n(r.expense), n(r.closing)),
+        h("tr", {}, m(r.opening_amount), m(r.receipt_amount), m(r.expense_amount), m(r.closing_amount))])
         : h("tr", {}, h("td", { colspan: 7, class: "muted" }, "Движений нет"))),
+    h("p", { class: "muted" }, "В каждой строке сверху — количество, снизу — стоимость в основной валюте."),
   );
 }
 

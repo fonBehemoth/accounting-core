@@ -157,6 +157,7 @@ class Line(BaseModel):
     net_amount: Decimal | None
     net_base: Decimal | None  # без НДС, в основной валюте
     vat_base: Decimal | None  # НДС в основной валюте
+    cost: Decimal | None  # стоимость по регистру (у проведённого): приход — из документа, расход — по средней
 
 
 class Document(BaseModel):
@@ -237,6 +238,7 @@ class BalanceRow(BaseModel):
     product_id: int
     product: str
     balance: Decimal
+    amount: Decimal  # стоимость остатка в основной валюте
 
 
 class TurnoverRow(BaseModel):
@@ -250,3 +252,7 @@ class TurnoverRow(BaseModel):
     receipt: Decimal
     expense: Decimal
     closing: Decimal
+    opening_amount: Decimal
+    receipt_amount: Decimal
+    expense_amount: Decimal
+    closing_amount: Decimal

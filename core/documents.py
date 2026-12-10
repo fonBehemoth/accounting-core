@@ -267,6 +267,7 @@ def move_in_day(conn, doc_id: int, position: int) -> None:
         affected = {(r["organization_id"], r["warehouse_id"], r["product_id"]): day for r in dims}
         register.lock_dims(conn, affected)
         register.check_no_negative(conn, affected)
+        register.recalc_costs(conn, affected)  # средняя себестоимость зависит от порядка в дне
 
 
 def list_documents(conn, start: date, end: date, doc_type: str | None = None) -> list[dict]:
@@ -302,9 +303,11 @@ def get_document(conn, doc_id: int) -> dict:
     if doc is None:
         raise DocumentError(f"Документ {doc_id} не найден")
     doc["lines"] = conn.execute(
-        "SELECT line_no, product_id, quantity, price, vat_rate_id, amount, vat_amount, net_amount, "
-        "net_base, vat_base FROM document_line "
-        "WHERE document_id = %s ORDER BY line_no",
+        "SELECT l.line_no, l.product_id, l.quantity, l.price, l.vat_rate_id, l.amount, l.vat_amount, "
+        "l.net_amount, l.net_base, l.vat_base, m.amount AS cost "
+        "FROM document_line l LEFT JOIN reg_stock_movement m "
+        "ON m.recorder_id = l.document_id AND m.line_no = l.line_no "
+        "WHERE l.document_id = %s ORDER BY l.line_no",
         (doc_id,),
     ).fetchall()
     return doc
@@ -481,9 +484,14 @@ def _post(conn, doc_id: int) -> None:
     """Обработка проведения: строки документа -> движения регистра."""
     doc = get_document(conn, doc_id)
     kind = register.RECEIPT if doc["doc_type"] in _INCOMING else register.EXPENSE
+    # Стоимость прихода — сумма без НДС в основной валюте. Организация — не плательщик НДС:
+    # входящий НДС ей не возмещается и входит в стоимость товара.
+    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
+                         (doc["organization_id"],)).fetchone()["vat_payer"]
     movements = [
         register.Movement(kind, doc["doc_day"], doc["organization_id"], doc["warehouse_id"],
-                          ln["product_id"], ln["quantity"])
+                          ln["product_id"], ln["quantity"],
+                          None if kind == register.EXPENSE else ln["net_base"] + (0 if payer else ln["vat_base"]))
         for ln in doc["lines"]
     ]
     register.write_movements(conn, doc_id, movements)

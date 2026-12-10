@@ -27,3 +27,4 @@ tr.marked td, tr.marked input, tr.marked select, tr.marked a { text-decoration: 
 .badge { display: inline-block; }
 label.inline { flex-direction: row; align-items: center; gap: 4px; font-size: 13px; color: #222; }
 .totals { margin: 6px 0; }
+td.money { color: #555; font-size: 13px; }
