@@ -19,6 +19,7 @@ CATALOGS = {
     "currency": ("catalog_currency", "Валюта", "name"),
     "vat_rate": ("catalog_vat_rate", "Ставка НДС", "name"),
     "price_kind": ("catalog_price_kind", "Вид цен", "name"),
+    "margin_group": ("catalog_margin_group", "Группа наценки", "name"),
 }
 KINDS = set(CATALOGS) | {"document"}
 
@@ -35,6 +36,7 @@ _REFERENCES = {
 _CATALOG_REFERENCES = {
     "vat_rate": ("SELECT name FROM catalog_product WHERE vat_rate_id = %s ORDER BY name", "указана в товарах"),
     "price_kind": ("SELECT name FROM catalog_warehouse WHERE price_kind_id = %s ORDER BY name", "указан у складов"),
+    "margin_group": ("SELECT name FROM catalog_product WHERE margin_group_id = %s ORDER BY name", "указана в товарах"),
 }
 
 _TOTALS_COLUMN = {"organization": "organization_id", "warehouse": "warehouse_id", "product": "product_id"}

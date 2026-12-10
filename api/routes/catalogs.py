@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends
 from core import catalogs, prices
 
 from ..deps import get_conn
-from ..schemas import Product, ProductIn, Warehouse, WarehouseIn
+from ..schemas import MarginGroup, MarginGroupIn, Product, ProductIn, Warehouse, WarehouseIn
 
 router = APIRouter(tags=["Справочники"])
 
@@ -18,6 +18,7 @@ def create_product(item: ProductIn, conn=Depends(get_conn)):
     with conn.transaction():
         product_id = catalogs.create_product(conn, item.code, item.name)
         catalogs.set_product_vat_rate(conn, product_id, item.vat_rate_id)
+        catalogs.set_product_margin_group(conn, product_id, item.margin_group_id)
     return catalogs.get_item(conn, "product", product_id)
 
 
@@ -27,6 +28,8 @@ def update_product(product_id: int, item: ProductIn, conn=Depends(get_conn)):
         catalogs.update_product(conn, product_id, item.code, item.name)
         if "vat_rate_id" in item.model_fields_set:
             catalogs.set_product_vat_rate(conn, product_id, item.vat_rate_id)
+        if "margin_group_id" in item.model_fields_set:
+            catalogs.set_product_margin_group(conn, product_id, item.margin_group_id)
     return catalogs.get_item(conn, "product", product_id)
 
 
@@ -50,3 +53,19 @@ def update_warehouse(warehouse_id: int, item: WarehouseIn, conn=Depends(get_conn
         if "price_kind_id" in item.model_fields_set:
             prices.set_warehouse_kind(conn, warehouse_id, item.price_kind_id)
     return catalogs.get_item(conn, "warehouse", warehouse_id)
+
+
+@router.get("/margin-groups", response_model=list[MarginGroup])
+def list_margin_groups(conn=Depends(get_conn)):
+    return catalogs.list_margin_groups(conn)
+
+
+@router.post("/margin-groups", response_model=MarginGroup, status_code=201)
+def create_margin_group(item: MarginGroupIn, conn=Depends(get_conn)):
+    return catalogs.get_margin_group(conn, catalogs.create_margin_group(conn, item.name))
+
+
+@router.put("/margin-groups/{group_id}", response_model=MarginGroup)
+def update_margin_group(group_id: int, item: MarginGroupIn, conn=Depends(get_conn)):
+    catalogs.update_margin_group(conn, group_id, item.name)
+    return catalogs.get_margin_group(conn, group_id)

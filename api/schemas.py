@@ -17,10 +17,21 @@ class CatalogItem(CatalogItemIn):
 
 class ProductIn(CatalogItemIn):
     vat_rate_id: int | None = None  # ставка НДС по умолчанию; пусто — общая ставка по умолчанию
+    margin_group_id: int | None = None  # группа наценки (метод «по цене продажи»); пусто — без группы
 
 
 class Product(CatalogItem):
     vat_rate_id: int | None
+    margin_group_id: int | None
+
+
+class MarginGroupIn(BaseModel):
+    name: str
+
+
+class MarginGroup(MarginGroupIn):
+    id: int
+    deletion_mark: bool
 
 
 class WarehouseIn(CatalogItemIn):
@@ -268,7 +279,7 @@ class MarkIn(BaseModel):
 
 
 class MarkedObject(BaseModel):
-    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency", "vat_rate", "price_kind"]
+    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency", "vat_rate", "price_kind", "margin_group"]
     id: int
     title: str  # вид объекта: «Документ», «Товар»...
     name: str
@@ -328,6 +339,8 @@ class RetailRow(BaseModel):
     organization: str
     warehouse_id: int
     warehouse: str
+    margin_group_id: int | None
+    margin_group: str  # группа наценки («Без группы»)
     retail: Decimal  # продажная стоимость остатка (с НДС)
     vat: Decimal     # НДС в ней
     margin: Decimal  # торговая наценка

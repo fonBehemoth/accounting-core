@@ -66,6 +66,10 @@ def main():
     for product, r in ((coffee, 600), (tea, 160), (sugar, 80)):
         prices.set_price(conn, shop_kind, product, datetime(2026, 12, 1).date(), r)
     prices.set_price(conn, shop_kind, sugar, datetime(2026, 12, 9).date(), 70)      # уценка сахара
+    drinks = catalogs.create_margin_group(conn, "Кофе и чай")                       # группы наценки
+    grocery = catalogs.create_margin_group(conn, "Бакалея")
+    for product, group in ((coffee, drinks), (tea, drinks), (sugar, grocery)):
+        catalogs.set_product_margin_group(conn, product, group)
     doc(PURCHASE, 2, shop_org, shop, [(coffee, 10, 380), (tea, 20, 100), (sugar, 30, 50)])
     doc(SALE, 4, shop_org, shop, [(coffee, 3, 600), (tea, 5, 160)])
     reval = retail_lines.revaluation_lines(conn, shop_org, shop, datetime(2026, 12, 9).date())

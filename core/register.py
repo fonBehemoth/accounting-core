@@ -270,33 +270,40 @@ def _apply_cost_changes(conn, changes: list) -> None:
 def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) -> None:
     """Распределяет НДС и наценку на расход склада организации-розницы, с месяца дня since.
 
-    Средний процент наценки — за месяц по складу целиком (П(С)БУ 9, п. 21):
+    Средний процент наценки — за месяц по складу и группе наценки товара (П(С)БО 9, п. 21;
+    товары без группы — своя общая группа):
       (наценка на начало месяца + наценка поступивших) / (продажная стоимость на начало + поступивших).
     Настройка организации margin_includes_vat:
     - да: процент считается от продажной стоимости с НДС, НДС входит в наценку;
       НДС из списанной наценки выделяется пропорционально;
     - нет: НДС в продажной стоимости расхода считается по ставке строки, а процент наценки —
       от продажной стоимости без НДС.
-    Если за месяц склад продан целиком — списываются вся наценка и весь НДС (без копеек в хвосте).
+    Если за месяц группа продана целиком — списываются вся её наценка и весь НДС (без копеек в хвосте).
     Вызывающий код должен заранее заблокировать склад (lock_dims).
     """
     decimals = _money_decimals(conn)
-    unit = Decimal(1).scaleb(-decimals)
     month = _first_of_month(since)
-    includes_vat = conn.execute("SELECT margin_includes_vat FROM catalog_organization WHERE id = %s",
-                                (organization_id,)).fetchone()["margin_includes_vat"]
-    opening = conn.execute(
-        """
-        SELECT coalesce((SELECT sum(receipt_amount - expense_amount) FROM reg_stock_totals
-                         WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND month < %(m)s), 0) AS b,
-               coalesce(sum(CASE kind WHEN 'expense' THEN -vat ELSE vat END), 0) AS v,
-               coalesce(sum(CASE kind WHEN 'expense' THEN -margin ELSE margin END), 0) AS m
-        FROM reg_retail_movement WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND period < %(m)s
-        """, {"o": organization_id, "w": warehouse_id, "m": month}).fetchone()
-    b0, v0, m0 = Decimal(opening["b"]), Decimal(opening["v"]), Decimal(opening["m"])
+    org = conn.execute("SELECT margin_includes_vat, vat_payer FROM catalog_organization WHERE id = %s",
+                       (organization_id,)).fetchone()
+    params = {"o": organization_id, "w": warehouse_id, "m": month}
+    opening: dict = {}  # группа -> [продажная, НДС, наценка] на начало месяца
+    for r in conn.execute(
+            "SELECT p.margin_group_id AS grp, sum(t.receipt_amount - t.expense_amount) AS b "
+            "FROM reg_stock_totals t JOIN catalog_product p ON p.id = t.product_id "
+            "WHERE t.organization_id = %(o)s AND t.warehouse_id = %(w)s AND t.month < %(m)s GROUP BY 1", params):
+        opening.setdefault(r["grp"], [Decimal(0)] * 3)[0] = Decimal(r["b"])
+    for r in conn.execute(
+            "SELECT p.margin_group_id AS grp, "
+            "sum(CASE r.kind WHEN 'expense' THEN -r.vat ELSE r.vat END) AS v, "
+            "sum(CASE r.kind WHEN 'expense' THEN -r.margin ELSE r.margin END) AS m "
+            "FROM reg_retail_movement r JOIN catalog_product p ON p.id = r.product_id "
+            "WHERE r.organization_id = %(o)s AND r.warehouse_id = %(w)s AND r.period < %(m)s GROUP BY 1", params):
+        o = opening.setdefault(r["grp"], [Decimal(0)] * 3)
+        o[1], o[2] = Decimal(r["v"]), Decimal(r["m"])
     rows = conn.execute(
         """
         SELECT r.recorder_id, r.line_no, r.period, r.kind, r.vat, r.margin, s.amount AS retail,
+               p.margin_group_id AS grp,
                coalesce(CASE WHEN l.vat_rate_id IS NOT NULL THEN coalesce(lr.percent, 0) END,
                         CASE WHEN p.vat_rate_id IS NOT NULL THEN coalesce(pr.percent, 0) END,
                         dr.percent, 0) AS percent
@@ -307,11 +314,26 @@ def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) ->
         LEFT JOIN catalog_vat_rate lr ON lr.id = l.vat_rate_id
         LEFT JOIN catalog_vat_rate pr ON pr.id = p.vat_rate_id
         LEFT JOIN catalog_vat_rate dr ON dr.is_default
-        WHERE r.organization_id = %s AND r.warehouse_id = %s AND r.period >= %s
+        WHERE r.organization_id = %(o)s AND r.warehouse_id = %(w)s AND r.period >= %(m)s
         ORDER BY r.period, r.recorder_id, r.line_no
-        """, (organization_id, warehouse_id, month)).fetchall()
-    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
-                         (organization_id,)).fetchone()["vat_payer"]
+        """, params).fetchall()
+    groups: dict = {}
+    for r in rows:
+        groups.setdefault(r["grp"], []).append(r)
+    updates = []
+    for grp, grp_rows in groups.items():
+        b0, v0, m0 = opening.get(grp, [Decimal(0)] * 3)
+        updates += _retail_group(grp_rows, b0, v0, m0, org["margin_includes_vat"], org["vat_payer"], decimals)
+    if updates:
+        with conn.cursor() as cur:
+            cur.executemany("UPDATE reg_retail_movement SET vat = %s, margin = %s "
+                            "WHERE recorder_id = %s AND line_no = %s", updates)
+
+
+def _retail_group(rows, b0: Decimal, v0: Decimal, m0: Decimal, includes_vat: bool, payer: bool,
+                  decimals: int) -> list[tuple]:
+    """Месяц за месяцем по одной группе склада: НДС и наценка строк расхода. Возвращает изменения."""
+    unit = Decimal(1).scaleb(-decimals)
     by_month: dict[date, list] = {}
     for r in rows:
         by_month.setdefault(_first_of_month(r["period"]), []).append(r)
@@ -347,10 +369,7 @@ def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) ->
         b0 = bt - b_out
         v0 = vt - sum(vats, Decimal(0))
         m0 = mt - sum(margins, Decimal(0))
-    if updates:
-        with conn.cursor() as cur:
-            cur.executemany("UPDATE reg_retail_movement SET vat = %s, margin = %s "
-                            "WHERE recorder_id = %s AND line_no = %s", updates)
+    return updates
 
 
 def _ratio(numerator: Decimal, denominator: Decimal, unit: Decimal) -> Decimal:
@@ -361,21 +380,22 @@ def _ratio(numerator: Decimal, denominator: Decimal, unit: Decimal) -> Decimal:
 
 def retail_balances(conn, on: date | None = None, organization_id: int | None = None,
                     warehouse_id: int | None = None) -> list[dict]:
-    """Розница: по складам организаций «по цене продажи» на конец дня on (None — все движения):
+    """Розница: по складам и группам наценки организаций «по цене продажи» на конец дня on (None — все движения):
     продажная стоимость, НДС в ней, торговая наценка и себестоимость (= стоимость − НДС − наценка)."""
     limit = _limit(on, END_OF_DAY)
     rows = conn.execute(
         """
-        SELECT s.organization_id, s.warehouse_id,
+        SELECT s.organization_id, s.warehouse_id, p.margin_group_id,
                sum(CASE s.movement WHEN 'receipt' THEN s.amount ELSE -s.amount END) AS retail,
                sum(CASE r.kind WHEN 'expense' THEN -r.vat ELSE r.vat END) AS vat,
                sum(CASE r.kind WHEN 'expense' THEN -r.margin ELSE r.margin END) AS margin
         FROM reg_retail_movement r
         JOIN reg_stock_movement s ON s.recorder_id = r.recorder_id AND s.line_no = r.line_no
+        JOIN catalog_product p ON p.id = r.product_id
         WHERE (%(lim)s::date IS NULL OR r.period < %(lim)s)
           AND (%(o)s::bigint IS NULL OR r.organization_id = %(o)s)
           AND (%(w)s::bigint IS NULL OR r.warehouse_id = %(w)s)
-        GROUP BY 1, 2 ORDER BY 1, 2
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3 NULLS FIRST
         """, {"lim": limit, "o": organization_id, "w": warehouse_id}).fetchall()
     result = []
     for r in rows:
