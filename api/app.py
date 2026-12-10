@@ -16,7 +16,7 @@ from core.vat import VatError
 from core.prices import PriceError
 from core.deletion import DeletionError
 from core.organizations import OrganizationError
-from core.errors import AccountingError, DocumentError, NegativeBalanceError
+from core.errors import AccountingError, DocumentError, DuplicateDocumentError, NegativeBalanceError
 
 from .routes import catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
 
@@ -51,6 +51,13 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
         # 409: не ошибка данных, а вопрос пользователю. Повторить с confirm_duplicate=true.
         return JSONResponse(status_code=409, content={
             "error": "possible_duplicate", "message": str(exc), "matches": exc.matches})
+
+    @app.exception_handler(DuplicateDocumentError)
+    async def duplicate_document(_: Request, exc: DuplicateDocumentError):
+        # Как и у контрагентов: вопрос пользователю, повторить с confirm_duplicate=true.
+        return JSONResponse(status_code=409, content={
+            "error": "possible_duplicate", "message": str(exc),
+            "matches": [{"id": m["id"], "number": m["number"]} for m in exc.matches]})
 
     @app.exception_handler(AccountingError)
     async def accounting(_: Request, exc: AccountingError):

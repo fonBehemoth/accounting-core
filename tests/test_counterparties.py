@@ -1,4 +1,5 @@
 import pytest
+from datetime import date
 
 from core import counterparties as cps
 from core import documents as docs
@@ -175,3 +176,26 @@ def test_change_country_revalidates_code(conn):
         cps.update_counterparty(conn, c, "Clara Dubois", "FR12345678901", country="UA")
     cps.update_counterparty(conn, c, "Clara Dubois", "1759013776", country="UA")
     assert cps.get_counterparty(conn, c)["country"] == "UA"
+
+
+def test_supplier_document_number_and_duplicate_warning(conn, data):
+    from core.errors import DuplicateDocumentError
+    sup = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
+    other = cps.create_counterparty(conn, "Keller Kaffee GmbH", "DE811234567", country="DE")
+
+    def purchase(cp, number, on=None, confirm=False):
+        return docs.create_document(conn, PURCHASE, None, d(5), data["main"], [Line(data["coffee"], 1, 10)],
+                                    counterparty_id=cp, supplier_doc_number=number, supplier_doc_date=on,
+                                    confirm_duplicate=confirm)
+
+    first = purchase(sup, "ВН-1234", date(2026, 12, 4))
+    assert docs.get_document(conn, first)["supplier_doc_number"] == "ВН-1234"
+    with pytest.raises(DuplicateDocumentError, match="уже введён"):
+        purchase(sup, " вн-1234 ", date(2026, 12, 4))
+    purchase(sup, "ВН-1234", date(2027, 1, 4))            # другой год — поставщик начал нумерацию заново
+    purchase(other, "ВН-1234")                             # другой поставщик
+    second = purchase(sup, "ВН-1234", date(2026, 12, 4), confirm=True)
+    docs.update_document(conn, second, doc_date=d(6))      # номер не менялся — повторно не спрашиваем
+    with pytest.raises(DocumentError, match="только в поступлении"):
+        docs.create_document(conn, RECEIPT, None, d(5), data["main"], [Line(data["coffee"], 1, 10)],
+                             supplier_doc_number="1")

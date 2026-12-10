@@ -481,6 +481,9 @@ async function documentScreen(id, newType) {
   const withPrices = WITH_PRICES.includes(doc.doc_type);
   const withVat = WITH_VAT.includes(doc.doc_type);
   const isReval = doc.doc_type === "revaluation";  // строки: старая и новая цена продажи
+  const isPurchase = doc.doc_type === "purchase";   // номер и дата документа поставщика
+  const supNumber = h("input", { value: doc.supplier_doc_number || "", size: 14, placeholder: "из накладной поставщика" });
+  const supDate = h("input", { type: "date", value: doc.supplier_doc_date || "" });
   // Себестоимость расхода видна у проведённой реализации и списания.
   const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type);
 
@@ -561,6 +564,7 @@ async function documentScreen(id, newType) {
       body.counterparty_id = Number(cp.value);
     }
     if (withVat) { body.currency_id = Number(currency.value); body.prices_include_vat = incl.checked; }
+    if (isPurchase) { body.supplier_doc_number = supNumber.value.trim() || null; body.supplier_doc_date = supDate.value || null; }
     return body;
   };
 
@@ -615,15 +619,27 @@ async function documentScreen(id, newType) {
   linesBody.addEventListener("change", recalc);
   [date, cp, currency, incl, org].forEach(el => el.addEventListener("change", recalc));
 
+  // Возможный повторный ввод документа поставщика: программа спрашивает и только тогда сохраняет.
+  const confirmDup = async (send) => {
+    try { return await send(false); }
+    catch (e) {
+      if (!(e.data && e.data.error === "possible_duplicate")) throw e;
+      if (!window.confirm(e.message)) return null;
+      return await send(true);
+    }
+  };
   const save = (andPost) => guarded(async () => {
     const body = collect();
     let saved;
     if (id) {
-      saved = await api("PUT", `/api/documents/${id}`, body); // проведённый перепроводится сам
+      saved = await confirmDup(c => api("PUT", `/api/documents/${id}`, { ...body, confirm_duplicate: c })); // проведённый перепроводится сам
+      if (!saved) return;
       if (andPost && !saved.posted) saved = await api("POST", `/api/documents/${id}/post`);
     } else {
       if (!org.value) throw new Error("Выберите организацию");
-      saved = await api("POST", "/api/documents", { ...body, doc_type: doc.doc_type, organization_id: Number(org.value), post: andPost });
+      saved = await confirmDup(c => api("POST", "/api/documents",
+        { ...body, doc_type: doc.doc_type, organization_id: Number(org.value), post: andPost, confirm_duplicate: c }));
+      if (!saved) return;
     }
     location.hash = `#/document/${saved.id}`;
     if (id) route();
@@ -649,6 +665,7 @@ async function documentScreen(id, newType) {
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
     h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date),
       cpLabel ? field(cpLabel, cp) : "", field("Склад", wh),
+      isPurchase ? [field("№ документа поставщика", supNumber), field("от", supDate)] : "",
       withVat ? [field("Валюта", currency), h("label", { class: "inline" }, incl, "цены включают НДС")] : ""),
     doc.doc_type === "issue" ? h("p", { class: "muted" }, "В списании цены не указываются: себестоимость списанного товара считает программа.") : "",
     doc.doc_type === "receipt" ? h("p", { class: "muted" }, `Оприходование — в ${base.code}, без НДС; цена — учётная стоимость товара.`) : "",

@@ -23,7 +23,7 @@ from decimal import Decimal
 import psycopg
 
 from . import currencies, numbering, prices, pricing, register, vat
-from .errors import DocumentError, NegativeBalanceError
+from .errors import DocumentError, DuplicateDocumentError, NegativeBalanceError
 
 PURCHASE = "purchase"  # Поступление товаров (от поставщика), контрагент обязателен
 SALE = "sale"          # Реализация товаров (покупателю), контрагент обязателен
@@ -69,7 +69,9 @@ def _check_counterparty(doc_type: str, counterparty_id: int | None) -> None:
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False,
                     organization_id: int | None = None, counterparty_id: int | None = None,
-                    currency_id: int | None = None, prices_include_vat: bool | None = None) -> int:
+                    currency_id: int | None = None, prices_include_vat: bool | None = None,
+                    supplier_doc_number: str | None = None, supplier_doc_date: date | None = None,
+                    confirm_duplicate: bool = False) -> int:
     """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
@@ -80,6 +82,8 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
     документов из другой программы с их старыми номерами. Пользователь номер не вводит.
     currency_id — валюта документа (по умолчанию основная); prices_include_vat — цены с НДС
     (по умолчанию — как указано у контрагента).
+    supplier_doc_number / supplier_doc_date — номер и дата документа поставщика (только поступление);
+    если такой номер от этого поставщика уже есть, без confirm_duplicate — DuplicateDocumentError.
     """
     if doc_type not in DOC_TYPES:
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
@@ -112,6 +116,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
                 ).fetchone()["id"]
         except psycopg.errors.UniqueViolation:
             raise DocumentError(f"Номер «{number}» уже есть у другого документа этого вида") from None
+        _set_supplier_doc(conn, doc_id, supplier_doc_number, supplier_doc_date, confirm_duplicate)
         _write_lines(conn, doc_id, lines)
         _recalculate(conn, doc_id, check_marks=True)
         if post:
@@ -121,7 +126,8 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
 
 def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                     warehouse_id: int | None = None, lines: list[Line] | None = None,
-                    counterparty_id=_UNSET, currency_id=_UNSET, prices_include_vat=_UNSET) -> None:
+                    counterparty_id=_UNSET, currency_id=_UNSET, prices_include_vat=_UNSET,
+                    supplier_doc_number=_UNSET, supplier_doc_date=_UNSET, confirm_duplicate: bool = False) -> None:
     """Изменяет документ. Если он проведён — перепроводит.
 
     При переносе на другой день документ встаёт в конец нового дня,
@@ -164,6 +170,14 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
         if prices_include_vat is not _UNSET:
             conn.execute("UPDATE document SET prices_include_vat = %s WHERE id = %s",
                          (bool(prices_include_vat), doc_id))
+        if _UNSET is not supplier_doc_number or _UNSET is not supplier_doc_date or counterparty_id is not _UNSET:
+            new_number = doc["supplier_doc_number"] if supplier_doc_number is _UNSET else supplier_doc_number
+            new_date = doc["supplier_doc_date"] if supplier_doc_date is _UNSET else supplier_doc_date
+            new_cp = doc["counterparty_id"] if counterparty_id is _UNSET else counterparty_id
+            # Ничего не поменялось — повторно не спрашиваем (пользователь уже подтвердил при записи).
+            unchanged = ((new_number or "").strip() == (doc["supplier_doc_number"] or "")
+                         and new_date == doc["supplier_doc_date"] and new_cp == doc["counterparty_id"])
+            _set_supplier_doc(conn, doc_id, new_number, new_date, confirm_duplicate or unchanged)
         old_rates = set()
         if lines is not None:
             old_rates = {r["vat_rate_id"] for r in conn.execute(
@@ -185,7 +199,8 @@ def preview(conn, doc_type: str, doc_date: datetime, warehouse_id: int, lines: l
     with conn.transaction(force_rollback=True):
         doc_id = create_document(conn, doc_type, None, doc_date, warehouse_id, lines,
                                  organization_id=organization_id, counterparty_id=counterparty_id,
-                                 currency_id=currency_id, prices_include_vat=prices_include_vat)
+                                 currency_id=currency_id, prices_include_vat=prices_include_vat,
+                                 confirm_duplicate=True)
         doc = get_document(conn, doc_id)
     doc["id"], doc["number"] = None, ""
     return doc
@@ -320,6 +335,33 @@ def get_document(conn, doc_id: int) -> dict:
         (doc_id,),
     ).fetchall()
     return doc
+
+
+def _set_supplier_doc(conn, doc_id: int, number: str | None, on: date | None, confirm: bool) -> None:
+    """Номер и дата документа поставщика (только в поступлении) с проверкой повторного ввода.
+
+    Повтор — тот же поставщик и тот же номер (без учёта регистра и пробелов по краям), в том же году
+    по дате документа поставщика (если даты указаны): поставщики часто начинают нумерацию заново с года.
+    Помеченные на удаление документы не считаются.
+    """
+    number = (number or "").strip() or None
+    doc = conn.execute("SELECT doc_type, counterparty_id FROM document WHERE id = %s", (doc_id,)).fetchone()
+    if doc["doc_type"] != PURCHASE:
+        if number or on:
+            raise DocumentError("Номер и дата документа поставщика указываются только в поступлении")
+        return
+    if number and not confirm:
+        matches = conn.execute(
+            "SELECT id, number, doc_date, supplier_doc_number, supplier_doc_date FROM document "
+            "WHERE doc_type = 'purchase' AND id <> %s AND counterparty_id = %s AND NOT deletion_mark "
+            "AND upper(supplier_doc_number) = upper(%s) "
+            "AND (%s::date IS NULL OR supplier_doc_date IS NULL "
+            "     OR extract(year FROM supplier_doc_date) = extract(year FROM %s::date)) "
+            "ORDER BY doc_date LIMIT 5", (doc_id, doc["counterparty_id"], number, on, on)).fetchall()
+        if matches:
+            raise DuplicateDocumentError(matches)
+    conn.execute("UPDATE document SET supplier_doc_number = %s, supplier_doc_date = %s WHERE id = %s",
+                 (number, on, doc_id))
 
 
 def _check_doc_not_marked(doc: dict) -> None:

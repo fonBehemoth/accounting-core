@@ -116,6 +116,11 @@ CREATE TABLE document (
     currency_multiplicity integer NOT NULL DEFAULT 1,
     prices_include_vat boolean NOT NULL DEFAULT false,
     amount      numeric(15,2),  -- итог документа (с НДС); у списания нет сумм
+    -- Только в поступлении: номер и дата документа поставщика (из его накладной).
+    supplier_doc_number varchar(50),
+    supplier_doc_date date,
+    CONSTRAINT document_supplier_doc_purchase CHECK (
+        doc_type = 'purchase' OR (supplier_doc_number IS NULL AND supplier_doc_date IS NULL)),
     vat_amount  numeric(15,2),
     -- Пометка на удаление: помеченный документ не проведён и не может быть проведён.
     deletion_mark boolean   NOT NULL DEFAULT false,

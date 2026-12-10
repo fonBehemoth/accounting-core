@@ -182,6 +182,9 @@ class DocumentIn(BaseModel):
     post: bool = False
     currency_id: int | None = None  # пусто — основная валюта
     prices_include_vat: bool | None = None  # пусто — как у контрагента
+    supplier_doc_number: str | None = None  # только поступление: номер документа поставщика
+    supplier_doc_date: date | None = None
+    confirm_duplicate: bool = False  # пользователь подтвердил: документ поставщика вводится не повторно
 
 
 class DocumentUpdate(BaseModel):
@@ -191,6 +194,9 @@ class DocumentUpdate(BaseModel):
     lines: list[LineIn] | None = None
     currency_id: int | None = None  # не передано — не менять
     prices_include_vat: bool | None = None  # не передано — не менять
+    supplier_doc_number: str | None = None  # не передано — не менять
+    supplier_doc_date: date | None = None
+    confirm_duplicate: bool = False
 
 
 class Line(BaseModel):
@@ -237,6 +243,8 @@ class Document(BaseModel):
     prices_include_vat: bool
     amount: Decimal | None
     vat_amount: Decimal | None
+    supplier_doc_number: str | None = None
+    supplier_doc_date: date | None = None
     lines: list[Line]
 
 

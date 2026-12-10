@@ -28,3 +28,18 @@ class NegativeBalanceError(AccountingError):
 
 class DocumentError(AccountingError):
     """Ошибка в данных документа."""
+
+
+class DuplicateDocumentError(DocumentError):
+    """Возможно, этот документ поставщика уже введён; нужно подтверждение пользователя.
+
+    matches: [{"id", "number", "doc_date", "supplier_doc_number", "supplier_doc_date"}]
+    """
+
+    def __init__(self, matches: list[dict]):
+        self.matches = matches
+        lines = [f"{m['number']} от {m['doc_date']:%d.%m.%Y} (документ поставщика № {m['supplier_doc_number']}"
+                 + (f" от {m['supplier_doc_date']:%d.%m.%Y}" if m["supplier_doc_date"] else "") + ")"
+                 for m in matches]
+        super().__init__("Возможно, этот документ поставщика уже введён: " + "; ".join(lines)
+                         + ". Всё равно сохранить?")

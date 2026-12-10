@@ -275,3 +275,15 @@ def test_revaluation_preview_shows_impairment(client, ids):
         "lines": [{"product_id": ids["coffee"], "quantity": "10", "old_price": "15", "price": "9"}]})
     assert r.status_code == 200, r.text
     assert r.json()["lines"][0]["loss"] == "25.00"                     # 9 без НДС = 7.50; 10 × 2.50
+
+
+def test_supplier_document_duplicate_asks_confirmation(client, ids):
+    sup = client.post("/api/counterparties", json={"name": "Dubois Supplies", "code": "14360570"}).json()["id"]
+    body = {"doc_type": "purchase", "doc_date": "2026-12-05T10:00:00", "warehouse_id": ids["wh"],
+            "counterparty_id": sup, "supplier_doc_number": "1234", "supplier_doc_date": "2026-12-04",
+            "lines": [{"product_id": ids["coffee"], "quantity": "1", "price": "10"}]}
+    r = client.post("/api/documents", json=body)
+    assert r.status_code == 201 and r.json()["supplier_doc_number"] == "1234"
+    r = client.post("/api/documents", json=body)
+    assert r.status_code == 409 and r.json()["error"] == "possible_duplicate"
+    assert client.post("/api/documents", json={**body, "confirm_duplicate": True}).status_code == 201

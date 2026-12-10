@@ -53,7 +53,8 @@ def main():
     no_vat = next(r["id"] for r in vat.list_rates(conn) if r["kind"] == "not_payer")
     # Импорт: в счёте иностранного поставщика украинского НДС нет (НДС платится на таможне).
     doc(PURCHASE, 5, keller, main_wh, [(coffee, 15, "7.20", no_vat)], currency_id=eur,
-        counterparty_id=import_supplier)
+        counterparty_id=import_supplier, supplier_doc_number="RE-2026-0815",
+        supplier_doc_date=datetime(2026, 12, 3).date())
     doc(ISSUE, 6, keller, main_wh, [(sugar, 2)])                                  # порча
     doc(SALE, 7, dubois, branch, [(coffee, 5, 560)], post=False)
 

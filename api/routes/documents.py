@@ -57,7 +57,10 @@ def create_document(body: DocumentIn, conn=Depends(get_conn)):
                                   body.warehouse_id, _lines(body.lines), post=body.post,
                                   organization_id=body.organization_id,
                                   counterparty_id=body.counterparty_id, currency_id=body.currency_id,
-                                  prices_include_vat=body.prices_include_vat)
+                                  prices_include_vat=body.prices_include_vat,
+                                  supplier_doc_number=body.supplier_doc_number,
+                                  supplier_doc_date=body.supplier_doc_date,
+                                  confirm_duplicate=body.confirm_duplicate)
     return _full(conn, doc_id)
 
 
@@ -76,10 +79,12 @@ def get_document(doc_id: int, conn=Depends(get_conn)):
 
 @router.put("/{doc_id}", response_model=Document)
 def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn)):
-    extra = {f: getattr(body, f) for f in ("counterparty_id", "currency_id", "prices_include_vat")
+    extra = {f: getattr(body, f) for f in ("counterparty_id", "currency_id", "prices_include_vat",
+                                           "supplier_doc_number", "supplier_doc_date")
              if f in body.model_fields_set}
     docs.update_document(conn, doc_id, doc_date=body.doc_date, warehouse_id=body.warehouse_id,
-                         lines=None if body.lines is None else _lines(body.lines), **extra)
+                         lines=None if body.lines is None else _lines(body.lines),
+                         confirm_duplicate=body.confirm_duplicate, **extra)
     return _full(conn, doc_id)
 
 
