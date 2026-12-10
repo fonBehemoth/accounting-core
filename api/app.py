@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.errors import ForeignKeyViolation
@@ -16,14 +16,17 @@ from core.vat import VatError
 from core.prices import PriceError
 from core.deletion import DeletionError
 from core.organizations import OrganizationError
+from core.users import AuthError, UserError
 from core.errors import AccountingError, DocumentError, DuplicateDocumentError, NegativeBalanceError
 
-from .routes import catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
+from .deps import current_user
+from .routes import auth, users as users_routes, catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
 
-def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
+def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: bool = False) -> FastAPI:
+    """dev_autologin — режим разработки: вход без пароля под администратором."""
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         pool = ConnectionPool(dsn or db.dsn(), min_size=1, max_size=10, open=True,
@@ -35,6 +38,14 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
         pool.close()
 
     app = FastAPI(title="Система учёта — API", lifespan=lifespan)
+    app.state.dev_autologin = dev_autologin
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, exc: HTTPException):
+        # Ошибки входа и прав — в том же виде, что и учётные: {error, message}.
+        if isinstance(exc.detail, dict):
+            return JSONResponse(status_code=exc.status_code, content=exc.detail)
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
     @app.exception_handler(NegativeBalanceError)
     async def negative(_: Request, exc: NegativeBalanceError):
@@ -59,11 +70,15 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
             "error": "possible_duplicate", "message": str(exc),
             "matches": [{"id": m["id"], "number": m["number"]} for m in exc.matches]})
 
+    @app.exception_handler(AuthError)
+    async def auth_error(_: Request, exc: AuthError):
+        return JSONResponse(status_code=401, content={"error": "auth", "message": str(exc)})
+
     @app.exception_handler(AccountingError)
     async def accounting(_: Request, exc: AccountingError):
         code = 404 if "не найден" in str(exc) else 400
         kind = "document" if isinstance(exc, DocumentError) else \
-               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError)) else "accounting"
+               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError, UserError)) else "accounting"
         return JSONResponse(status_code=code, content={"error": kind, "message": str(exc)})
 
     @app.exception_handler(ForeignKeyViolation)
@@ -71,15 +86,19 @@ def create_app(dsn: str | None = None, serve_ui: bool = True) -> FastAPI:
         return JSONResponse(status_code=400, content={
             "error": "reference", "message": "Указан несуществующий склад, товар, организация или контрагент"})
 
-    app.include_router(catalogs.router, prefix="/api")
-    app.include_router(organizations.router, prefix="/api")
-    app.include_router(counterparties.router, prefix="/api")
-    app.include_router(documents.router, prefix="/api")
-    app.include_router(stock.router, prefix="/api")
-    app.include_router(currencies.router, prefix="/api")
-    app.include_router(vat.router, prefix="/api")
-    app.include_router(prices.router, prefix="/api")
-    app.include_router(deletion.router, prefix="/api")
+    # Всё, кроме входа, — только для вошедшего пользователя.
+    need_login = [Depends(current_user)]
+    app.include_router(auth.router, prefix="/api")
+    app.include_router(users_routes.router, prefix="/api", dependencies=need_login)
+    app.include_router(catalogs.router, prefix="/api", dependencies=need_login)
+    app.include_router(organizations.router, prefix="/api", dependencies=need_login)
+    app.include_router(counterparties.router, prefix="/api", dependencies=need_login)
+    app.include_router(documents.router, prefix="/api", dependencies=need_login)
+    app.include_router(stock.router, prefix="/api", dependencies=need_login)
+    app.include_router(currencies.router, prefix="/api", dependencies=need_login)
+    app.include_router(vat.router, prefix="/api", dependencies=need_login)
+    app.include_router(prices.router, prefix="/api", dependencies=need_login)
+    app.include_router(deletion.router, prefix="/api", dependencies=need_login)
 
     if serve_ui and UI_DIR.exists():
         app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")

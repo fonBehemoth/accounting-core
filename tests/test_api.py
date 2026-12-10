@@ -7,7 +7,7 @@ from tests.conftest import TEST_DSN
 
 @pytest.fixture
 def client(conn):  # conn очищает базу перед тестом
-    with TestClient(create_app(TEST_DSN)) as c:
+    with TestClient(create_app(TEST_DSN, dev_autologin=True)) as c:
         yield c
 
 

@@ -341,3 +341,55 @@ class RetailRow(BaseModel):
     vat: Decimal     # НДС в ней
     margin: Decimal  # торговая наценка
     cost: Decimal    # себестоимость = продажная − НДС − наценка
+
+
+# ---------- Пользователи и вход ----------
+
+class User(BaseModel):
+    id: int
+    login: str
+    full_name: str
+    is_admin: bool
+    blocked: bool
+    must_change_password: bool
+    has_password: bool
+    last_login: datetime | None = None
+
+
+class UserIn(BaseModel):
+    login: str
+    full_name: str
+    password: str
+    is_admin: bool = False
+
+
+class UserUpdate(BaseModel):
+    full_name: str | None = None
+    is_admin: bool | None = None
+    blocked: bool | None = None
+
+
+class PasswordReset(BaseModel):
+    password: str
+
+
+class LoginIn(BaseModel):
+    login: str
+    password: str
+
+
+class SetupIn(BaseModel):
+    login: str
+    full_name: str
+    password: str
+
+
+class PasswordChange(BaseModel):
+    old_password: str = ""
+    new_password: str
+
+
+class AuthState(BaseModel):
+    setup_needed: bool
+    dev_mode: bool
+    user: User | None

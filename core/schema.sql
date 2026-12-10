@@ -233,3 +233,30 @@ CREATE TABLE document_number_counter (
     prefix varchar(20) PRIMARY KEY,
     last   bigint NOT NULL
 );
+
+-- Пользователи программы. Логин уникален без учёта регистра.
+-- password_hash: пароль программы (scrypt); NULL — пароль не задан (вход только паролем домена
+-- или в режиме разработки). is_admin — управление пользователями (до появления прав по ролям).
+CREATE TABLE app_user (
+    id            bigserial PRIMARY KEY,
+    login         varchar(64)  NOT NULL CHECK (login <> ''),
+    full_name     varchar(150) NOT NULL CHECK (full_name <> ''),
+    password_hash text,
+    is_admin      boolean NOT NULL DEFAULT false,
+    blocked       boolean NOT NULL DEFAULT false,
+    must_change_password boolean NOT NULL DEFAULT false,
+    failed_logins integer NOT NULL DEFAULT 0,
+    locked_until  timestamptz,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    last_login    timestamptz
+);
+CREATE UNIQUE INDEX app_user_login ON app_user (lower(login));
+
+-- Сеансы входа. Хранится только хеш ключа сеанса: утечка таблицы не даёт войти.
+CREATE TABLE user_session (
+    token_hash bytea PRIMARY KEY,
+    user_id    bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    last_seen  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX user_session_user ON user_session (user_id);

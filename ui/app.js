@@ -24,6 +24,13 @@ async function api(method, url, body) {
     if (!msg && data && Array.isArray(data.detail)) {
       msg = "Проверьте поля: " + data.detail.map(d => d.loc.slice(1).join(".")).join(", ");
     }
+    // Сеанс закончился или нужно сменить пароль — показываем экран входа поверх текущего.
+    if (res.status === 401 && data && data.error === "not_logged_in" && !url.startsWith("/api/auth/")) {
+      setTimeout(startApp); throw new Error("Войдите в программу");
+    }
+    if (res.status === 403 && data && data.error === "must_change_password") {
+      setTimeout(startApp); throw new Error(msg);
+    }
     const err = new Error(msg || `Ошибка ${res.status}`);
     err.status = res.status;
     err.data = data;
@@ -818,6 +825,8 @@ async function route() {
     else if (parts[0] === "balances") await balancesScreen(params);
     else if (parts[0] === "turnovers") await turnoversScreen(params);
     else if (parts[0] === "deletion") await deletionScreen();
+    else if (parts[0] === "users") await usersScreen();
+    else if (parts[0] === "password") passwordScreen(false);
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
     else if (parts[0] === "prices") await pricesScreen(params);
@@ -828,5 +837,121 @@ async function route() {
   } catch (e) { showError(e); }
 }
 
-window.addEventListener("hashchange", route);
-route();
+// ---------- Вход и пользователи ----------
+
+let currentUser = null;
+
+function authForm(title, note, fields, button, submit) {
+  const form = h("form", { class: "login" }, h("h1", {}, title), note ? h("p", { class: "muted" }, note) : "",
+    fields.map(([label, input]) => field(label, input)), h("button", { class: "primary", type: "submit" }, button));
+  form.addEventListener("submit", e => { e.preventDefault(); guarded(submit); });
+  app.replaceChildren(form);
+  setTimeout(() => fields[0][1].focus());
+}
+
+function loginScreen() {
+  const login = h("input", { autocomplete: "username" });
+  const pwd = h("input", { type: "password", autocomplete: "current-password" });
+  authForm("Вход в программу", "", [["Логин", login], ["Пароль", pwd]], "Войти", async () => {
+    await api("POST", "/api/auth/login", { login: login.value, password: pwd.value });
+    startApp();
+  });
+}
+
+function setupScreen() {
+  const name = h("input", { autocomplete: "name" });
+  const login = h("input", { autocomplete: "username", value: "admin" });
+  const pwd = h("input", { type: "password", autocomplete: "new-password" });
+  const pwd2 = h("input", { type: "password", autocomplete: "new-password" });
+  authForm("Первый запуск", "Создайте администратора программы. Он заводит остальных пользователей и выдаёт им пароли.",
+    [["Имя", name], ["Логин", login], ["Пароль (не короче 8 символов)", pwd], ["Пароль ещё раз", pwd2]],
+    "Создать и войти", async () => {
+      if (pwd.value !== pwd2.value) throw new Error("Пароли не совпадают");
+      await api("POST", "/api/auth/setup", { login: login.value, full_name: name.value, password: pwd.value });
+      startApp();
+    });
+}
+
+function passwordScreen(forced) {
+  const old = h("input", { type: "password", autocomplete: "current-password" });
+  const pwd = h("input", { type: "password", autocomplete: "new-password" });
+  const pwd2 = h("input", { type: "password", autocomplete: "new-password" });
+  const fields = currentUser && !currentUser.has_password ? [] : [["Текущий пароль", old]];
+  authForm("Смена пароля", forced ? "Администратор выдал вам временный пароль. Придумайте свой, чтобы продолжить." : "",
+    [...fields, ["Новый пароль (не короче 8 символов)", pwd], ["Новый пароль ещё раз", pwd2]], "Сменить пароль",
+    async () => {
+      if (pwd.value !== pwd2.value) throw new Error("Пароли не совпадают");
+      await api("POST", "/api/auth/password", { old_password: old.value, new_password: pwd.value });
+      location.hash = "#/documents"; startApp();
+    });
+}
+
+function showUser(state) {
+  currentUser = state.user;
+  document.body.classList.toggle("logged-out", !currentUser || currentUser.must_change_password);
+  document.getElementById("dev-banner").hidden = !state.dev_mode;
+  document.getElementById("nav-users").hidden = !(currentUser && currentUser.is_admin);
+  const who = document.getElementById("whoami");
+  who.replaceChildren(...(currentUser ? [
+    h("a", { href: "#/password", title: "Сменить пароль" }, currentUser.full_name),
+    state.dev_mode ? "" : h("a", { href: "#", onclick: e => { e.preventDefault();
+      guarded(async () => { await api("POST", "/api/auth/logout"); startApp(); }); } }, "Выйти"),
+  ] : []));
+}
+
+async function usersScreen() {
+  const items = await api("GET", "/api/users");
+  const login = h("input", { placeholder: "логин", size: 14 });
+  const name = h("input", { placeholder: "имя", size: 24 });
+  const pwd = h("input", { placeholder: "временный пароль", size: 16 });
+  const admin = h("input", { type: "checkbox" });
+  const add = () => guarded(async () => {
+    await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, is_admin: admin.checked });
+    route();
+  });
+  const fmtTime = t => t ? fmtDate(t.slice(0, 10)) + " " + new Date(t).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "не входил";
+  const rows = items.map(u => {
+    const n = h("input", { value: u.full_name, size: 24 });
+    const a = h("input", { type: "checkbox", checked: u.is_admin });
+    const b = h("input", { type: "checkbox", checked: u.blocked });
+    const np = h("input", { placeholder: "новый временный пароль", size: 18 });
+    const save = () => guarded(async () => {
+      await api("PUT", `/api/users/${u.id}`, { full_name: n.value, is_admin: a.checked, blocked: b.checked }); route();
+    });
+    const reset = () => guarded(async () => {
+      await api("POST", `/api/users/${u.id}/password`, { password: np.value }); route();
+    });
+    return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login), h("td", {}, n),
+      h("td", {}, h("label", { class: "inline" }, a, "администратор")),
+      h("td", {}, h("label", { class: "inline" }, b, "заблокирован")),
+      h("td", { class: "muted" }, fmtTime(u.last_login),
+        u.must_change_password ? h("div", {}, "должен сменить пароль") : "",
+        u.has_password ? "" : h("div", {}, "пароль не задан")),
+      h("td", {}, h("button", { onclick: save }, "Сохранить")),
+      h("td", {}, np, " ", h("button", { onclick: reset }, "Сбросить пароль")));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Пользователи"),
+    h("p", { class: "muted" }, "Новому пользователю задайте временный пароль: при первом входе программа попросит придумать свой. " +
+      "Заблокированный пользователь не может войти, его открытые окна программы закрываются. Пользователей не удаляют: " +
+      "их имена нужны в истории изменений."),
+    h("div", { class: "toolbar" }, login, name, pwd, h("label", { class: "inline" }, admin, "администратор"),
+      h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Имя"), h("th", {}, ""), h("th", {}, ""),
+      h("th", {}, "Последний вход"), h("th", {}, ""), h("th", {}, "Пароль")), rows));
+}
+
+async function startApp() {
+  showError(null);
+  try {
+    const state = await api("GET", "/api/auth/state");
+    showUser(state);
+    if (state.setup_needed) return setupScreen();
+    if (!state.user) return loginScreen();
+    if (state.user.must_change_password) return passwordScreen(true);
+    route();
+  } catch (e) { showError(e); }
+}
+
+window.addEventListener("hashchange", () => currentUser && route());
+startApp();

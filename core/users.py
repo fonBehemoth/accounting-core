@@ -1,0 +1,246 @@
+"""Пользователи и вход (позиция 4, шаг 1).
+
+Правила (Андрей 10.12.2026, см. docs/decisions.md):
+- у каждого свой логин и пароль; забытый пароль сбрасывает администратор, после сброса
+  пользователь при входе обязан сменить пароль;
+- пароли хранятся только в виде хеша (scrypt со своей «солью» у каждого пароля);
+- после 5 неудачных попыток подряд вход блокируется на 5 минут — подбор пароля бесполезен;
+- заблокированный пользователь войти не может, его открытые сеансы закрываются;
+- последнего администратора нельзя заблокировать или лишить прав — иначе в программу не войти;
+- режим разработки: вход без пароля под администратором (включается только при запуске
+  на этом компьютере, см. api/__main__.py).
+"""
+import hashlib
+import hmac
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from .errors import AccountingError
+
+MIN_PASSWORD = 8
+MAX_FAILED = 5
+LOCK_MINUTES = 5
+IDLE_HOURS = 12  # сеанс без действий закрывается через 12 часов
+
+_SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
+
+
+class UserError(AccountingError):
+    """Ошибка в данных пользователя."""
+
+
+class AuthError(AccountingError):
+    """Вход не выполнен. Сообщение не говорит, что именно неверно: логин или пароль."""
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, dklen=32, **_SCRYPT)
+    return f"scrypt${_SCRYPT['n']}${_SCRYPT['r']}${_SCRYPT['p']}${salt.hex()}${digest.hex()}"
+
+
+def check_password(password: str, stored: str | None) -> bool:
+    if not stored:
+        return False
+    try:
+        _, n, r, p, salt, digest = stored.split("$")
+        got = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), dklen=32,
+                             n=int(n), r=int(r), p=int(p))
+    except ValueError:
+        return False
+    return hmac.compare_digest(got.hex(), digest)
+
+
+def _validate_password(password: str, login: str) -> None:
+    if len(password or "") < MIN_PASSWORD:
+        raise UserError(f"Пароль должен быть не короче {MIN_PASSWORD} символов")
+    if password.strip().lower() == login.strip().lower():
+        raise UserError("Пароль не должен совпадать с логином")
+
+
+def _clean_login(login: str) -> str:
+    value = (login or "").strip()
+    if not value:
+        raise UserError("Укажите логин")
+    if any(ch.isspace() for ch in value):
+        raise UserError("В логине не должно быть пробелов")
+    return value
+
+
+_FIELDS = "id, login, full_name, is_admin, blocked, must_change_password, created_at, last_login, " \
+          "password_hash IS NOT NULL AS has_password"
+
+
+def list_users(conn) -> list[dict]:
+    return conn.execute(f"SELECT {_FIELDS} FROM app_user ORDER BY lower(full_name), id").fetchall()
+
+
+def get_user(conn, user_id: int) -> dict:
+    row = conn.execute(f"SELECT {_FIELDS} FROM app_user WHERE id = %s", (user_id,)).fetchone()
+    if row is None:
+        raise UserError(f"Пользователь {user_id} не найден")
+    return row
+
+
+def has_users(conn) -> bool:
+    return conn.execute("SELECT EXISTS (SELECT 1 FROM app_user) AS e").fetchone()["e"]
+
+
+def create_user(conn, login: str, full_name: str, password: str | None, *, is_admin: bool = False,
+                must_change_password: bool = True) -> int:
+    """Новый пользователь. Пароль, выданный администратором, по умолчанию нужно сменить при входе."""
+    login = _clean_login(login)
+    full_name = (full_name or "").strip()
+    if not full_name:
+        raise UserError("Укажите имя пользователя")
+    if password is not None:
+        _validate_password(password, login)
+    with conn.transaction():
+        if conn.execute("SELECT 1 FROM app_user WHERE lower(login) = lower(%s)", (login,)).fetchone():
+            raise UserError(f"Логин «{login}» уже занят")
+        return conn.execute(
+            "INSERT INTO app_user (login, full_name, password_hash, is_admin, must_change_password) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (login, full_name, hash_password(password) if password else None, is_admin,
+             must_change_password and password is not None),
+        ).fetchone()["id"]
+
+
+def setup_first_admin(conn, login: str, full_name: str, password: str) -> int:
+    """Первый запуск: создаёт администратора. Возможно, только пока пользователей нет."""
+    with conn.transaction():
+        conn.execute("LOCK TABLE app_user IN EXCLUSIVE MODE")
+        if has_users(conn):
+            raise UserError("Администратор уже создан. Войдите под своим логином")
+        if password is None:
+            raise UserError("Укажите пароль")
+        uid = create_user(conn, login, full_name, password, is_admin=True, must_change_password=False)
+        conn.execute("UPDATE app_user SET last_login = now() WHERE id = %s", (uid,))
+        return uid
+
+
+def _other_active_admins(conn, user_id: int) -> int:
+    return conn.execute(
+        "SELECT count(*) AS n FROM app_user WHERE is_admin AND NOT blocked AND id <> %s",
+        (user_id,)).fetchone()["n"]
+
+
+def update_user(conn, user_id: int, *, full_name: str | None = None, is_admin: bool | None = None,
+                blocked: bool | None = None) -> None:
+    with conn.transaction():
+        conn.execute("LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE")
+        user = get_user(conn, user_id)
+        losing_admin = (is_admin is False or blocked is True) and user["is_admin"] and not user["blocked"]
+        if losing_admin and _other_active_admins(conn, user_id) == 0:
+            raise UserError("Это последний администратор: его нельзя заблокировать или лишить прав, "
+                            "иначе управлять программой будет некому. Сначала назначьте другого")
+        if full_name is not None:
+            if not full_name.strip():
+                raise UserError("Укажите имя пользователя")
+            conn.execute("UPDATE app_user SET full_name = %s WHERE id = %s", (full_name.strip(), user_id))
+        if is_admin is not None:
+            conn.execute("UPDATE app_user SET is_admin = %s WHERE id = %s", (is_admin, user_id))
+        if blocked is not None:
+            conn.execute("UPDATE app_user SET blocked = %s, failed_logins = 0, locked_until = NULL "
+                         "WHERE id = %s", (blocked, user_id))
+            if blocked:
+                conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
+
+
+def reset_password(conn, user_id: int, password: str) -> None:
+    """Администратор задаёт новый пароль; при входе пользователь обязан его сменить."""
+    with conn.transaction():
+        user = get_user(conn, user_id)
+        _validate_password(password, user["login"])
+        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true, "
+                     "failed_logins = 0, locked_until = NULL WHERE id = %s",
+                     (hash_password(password), user_id))
+        conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
+
+
+def change_own_password(conn, user_id: int, old_password: str, new_password: str) -> None:
+    with conn.transaction():
+        row = conn.execute("SELECT login, password_hash FROM app_user WHERE id = %s FOR UPDATE",
+                           (user_id,)).fetchone()
+        if row["password_hash"] and not check_password(old_password or "", row["password_hash"]):
+            raise UserError("Текущий пароль указан неверно")
+        _validate_password(new_password, row["login"])
+        if check_password(new_password, row["password_hash"]):
+            raise UserError("Новый пароль должен отличаться от текущего")
+        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = false WHERE id = %s",
+                     (hash_password(new_password), user_id))
+
+
+def authenticate(conn, login: str, password: str, now: datetime | None = None) -> dict:
+    """Проверяет логин и пароль. Возвращает пользователя или AuthError."""
+    now = now or datetime.now(timezone.utc)
+    wrong = AuthError("Неверный логин или пароль")
+    with conn.transaction():
+        row = conn.execute("SELECT * FROM app_user WHERE lower(login) = lower(%s) FOR UPDATE",
+                           ((login or "").strip(),)).fetchone()
+        if row is None:
+            check_password(password or "", hash_password("x"))  # одинаковое время ответа
+            raise wrong
+        if row["locked_until"] and row["locked_until"] > now:
+            minutes = max(1, int((row["locked_until"] - now).total_seconds() // 60) + 1)
+            raise AuthError(f"Слишком много неудачных попыток. Попробуйте через {minutes} мин. "
+                            "или обратитесь к администратору")
+        ok = check_password(password or "", row["password_hash"])
+        if not ok:
+            # Счётчик неудач записывается, поэтому ошибка — после выхода из транзакции.
+            failed = row["failed_logins"] + 1
+            locked = now + timedelta(minutes=LOCK_MINUTES) if failed >= MAX_FAILED else None
+            conn.execute("UPDATE app_user SET failed_logins = %s, locked_until = %s WHERE id = %s",
+                         (0 if locked else failed, locked, row["id"]))
+        elif row["blocked"]:
+            raise AuthError("Пользователь заблокирован. Обратитесь к администратору")
+        else:
+            conn.execute("UPDATE app_user SET failed_logins = 0, locked_until = NULL, last_login = %s "
+                         "WHERE id = %s", (now, row["id"]))
+    if not ok:
+        raise wrong
+    return get_user(conn, row["id"])
+
+
+def _token_hash(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def create_session(conn, user_id: int) -> str:
+    """Открывает сеанс; возвращает ключ сеанса (хранится у браузера, в базе — только хеш)."""
+    token = secrets.token_urlsafe(32)
+    conn.execute("DELETE FROM user_session WHERE last_seen < now() - make_interval(hours => %s)", (IDLE_HOURS,))
+    conn.execute("INSERT INTO user_session (token_hash, user_id) VALUES (%s, %s)", (_token_hash(token), user_id))
+    return token
+
+
+def session_user(conn, token: str | None) -> dict | None:
+    """Пользователь сеанса или None (нет сеанса, истёк, пользователь заблокирован)."""
+    if not token:
+        return None
+    row = conn.execute(
+        "UPDATE user_session s SET last_seen = now() FROM app_user u "
+        "WHERE s.token_hash = %s AND u.id = s.user_id AND NOT u.blocked "
+        "AND s.last_seen > now() - make_interval(hours => %s) RETURNING s.user_id",
+        (_token_hash(token), IDLE_HOURS)).fetchone()
+    return get_user(conn, row["user_id"]) if row else None
+
+
+def end_session(conn, token: str | None) -> None:
+    if token:
+        conn.execute("DELETE FROM user_session WHERE token_hash = %s", (_token_hash(token),))
+
+
+def dev_user(conn) -> dict:
+    """Режим разработки: первый незаблокированный администратор; если пользователей нет —
+    создаётся «Администратор» без пароля (пароль можно задать позже)."""
+    with conn.transaction():
+        conn.execute("LOCK TABLE app_user IN EXCLUSIVE MODE")
+        row = conn.execute("SELECT id FROM app_user WHERE is_admin AND NOT blocked ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            if has_users(conn):
+                raise AuthError("Нет действующего администратора")
+            uid = create_user(conn, "admin", "Администратор", None, is_admin=True)
+        else:
+            uid = row["id"]
+    return get_user(conn, uid)
