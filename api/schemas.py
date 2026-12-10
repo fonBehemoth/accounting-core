@@ -363,6 +363,7 @@ class User(BaseModel):
     organizations: list[int]  # доступные организации; пусто — все
     warehouses: list[int]  # доступные склады; пусто — все
     is_owner: bool = False  # владелец: подтверждает опасные действия администратора
+    auth_kind: str = "local"  # local — пароль программы, domain — пароль Windows (домен)
     notice: str | None = None  # пояснение к ответу (например, «ждёт подтверждения владельцем»)
 
 
@@ -373,8 +374,15 @@ class CurrentUser(User):
 class UserIn(BaseModel):
     login: str
     full_name: str
-    password: str
+    password: str | None = None  # не нужен, если domain
     roles: list[int] = []
+    domain: bool = False  # входит паролем Windows (домен)
+
+
+class DomainSettings(BaseModel):
+    url: str  # ldaps://dc.company.local
+    upn_suffix: str  # company.local — логин входит как логин@company.local
+    starttls: bool = False
 
 
 class UserUpdate(BaseModel):

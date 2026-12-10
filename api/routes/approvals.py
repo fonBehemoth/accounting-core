@@ -10,15 +10,20 @@ from ..deps import actor, current_user, get_conn, log_change
 router = APIRouter(tags=["Подтверждение владельцем"])
 
 _EVENTS = {"access": "access_changed", "role": "role_changed", "closed_until": "closed_until_changed",
-           "password_reset": "password_reset"}
+           "password_reset": "password_reset", "domain_login": "login_kind_changed",
+           "domain_settings": "domain_settings_changed"}
 
 
 def _snapshot(conn, kind: str, target_id: int) -> tuple[str, str, dict, int | None]:
     """(вид объекта, название, состояние, организация) — для «было → стало» в истории."""
-    if kind in ("access", "password_reset"):
+    if kind in ("access", "password_reset", "domain_login"):
         u = users.get_user(conn, target_id)
-        state = {k: u[k] for k in ("roles", "overrides", "organizations", "warehouses")} if kind == "access" else {}
+        state = {k: u[k] for k in ("roles", "overrides", "organizations", "warehouses")} if kind == "access" \
+            else {"auth_kind": u["auth_kind"]}
         return "user", u["full_name"], state, None
+    if kind == "domain_settings":
+        from core import domain
+        return "settings", "Вход через домен", domain.get_settings(conn) or {"url": None}, None
     if kind == "role":
         r = next(r for r in rights.list_roles(conn) if r["id"] == target_id)
         return "role", r["name"], {"name": r["name"], "rights": r["rights"]}, None

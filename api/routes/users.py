@@ -5,7 +5,7 @@ from core import audit, rights, users
 
 from ..deps import actor, current_user, get_conn, log_change, need
 from .approvals import submit
-from ..schemas import PasswordReset, Right, Role, RoleIn, RoleUpdate, User, UserAccess, UserIn, UserUpdate
+from ..schemas import DomainSettings, PasswordReset, Right, Role, RoleIn, RoleUpdate, User, UserAccess, UserIn, UserUpdate
 
 router = APIRouter(tags=["Пользователи и права"])
 
@@ -19,7 +19,9 @@ def list_users(conn=Depends(get_conn)):
 def create_user(body: UserIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     """Пользователь создаётся сразу без прав; роли — как изменение прав (у не владельца ждут подтверждения)."""
     with conn.transaction():
-        uid = users.create_user(conn, body.login, body.full_name, body.password)
+        if not body.domain and not body.password:
+            raise users.UserError("Укажите пароль или отметьте «Входит паролем Windows»")
+        uid = users.create_user(conn, body.login, body.full_name, body.password, domain=body.domain)
         log_change(conn, request, user, "user", uid, None, _snap(conn, uid), event="user_created",
                    name=body.full_name)
         result = users.get_user(conn, uid)
@@ -65,6 +67,35 @@ def reset_password(user_id: int, body: PasswordReset, request: Request, conn=Dep
     pending = submit(conn, request, user, "password_reset", user_id, {"password_hash": password_hash},
                      f"сброс пароля пользователя {target['full_name']}")
     return pending or users.get_user(conn, user_id)
+
+
+@router.post("/users/{user_id}/domain-login", response_model=User, dependencies=[need("users.edit")])
+def set_domain_login(user_id: int, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
+    """Перевести на вход паролем Windows (пароль программы удаляется). У не владельца — ждёт подтверждения."""
+    from core import domain
+    if domain.get_settings(conn) is None:
+        raise users.UserError("Сначала настройте вход через домен")
+    target = users.get_user(conn, user_id)
+    pending = submit(conn, request, user, "domain_login", user_id, {},
+                     f"вход паролем Windows для пользователя {target['full_name']}")
+    return pending or users.get_user(conn, user_id)
+
+
+@router.get("/domain-settings", response_model=DomainSettings | None, dependencies=[need("users.view")])
+def get_domain_settings(conn=Depends(get_conn)):
+    from core import domain
+    return domain.get_settings(conn)
+
+
+@router.put("/domain-settings", response_model=DomainSettings | None, dependencies=[need("users.edit")])
+def put_domain_settings(body: DomainSettings | None, request: Request, conn=Depends(get_conn),
+                        user=Depends(current_user)):
+    """Адрес контроллера домена. Пусто — вход через домен выключен. У не владельца — ждёт подтверждения."""
+    from core import domain
+    settings = domain.validate(body.url, body.upn_suffix, body.starttls) if body else None
+    summary = f"вход через домен: {settings['url']} ({settings['upn_suffix']})" if settings else "выключить вход через домен"
+    pending = submit(conn, request, user, "domain_settings", 0, {"settings": settings}, summary)
+    return pending or domain.get_settings(conn)
 
 
 @router.get("/rights", response_model=list[Right], dependencies=[need("users.view")])

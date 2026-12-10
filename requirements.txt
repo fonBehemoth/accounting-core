@@ -5,3 +5,4 @@ uvicorn==0.54.*
 psycopg-pool==3.3.*
 httpx==0.29.*
 cryptography>=42
+ldap3>=2.9

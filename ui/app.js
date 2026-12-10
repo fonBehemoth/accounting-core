@@ -953,23 +953,30 @@ function showUser(state) {
   if (appr) appr.textContent = "Подтверждения" + (state.pending_approvals ? ` (${state.pending_approvals})` : "");
   const who = document.getElementById("whoami");
   who.replaceChildren(...(currentUser ? [
-    h("a", { href: "#/password", title: "Сменить пароль" }, currentUser.full_name),
+    currentUser.auth_kind === "domain" ? h("span", { title: "Вход паролем Windows" }, currentUser.full_name) :
+      h("a", { href: "#/password", title: "Сменить пароль" }, currentUser.full_name),
     state.dev_mode ? "" : h("a", { href: "#", onclick: e => { e.preventDefault();
       guarded(async () => { await api("POST", "/api/auth/logout"); startApp(); }); } }, "Выйти"),
   ] : []));
 }
 
 async function usersScreen() {
-  const [items, roles] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles")]);
+  const [items, roles, dom] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles"),
+    api("GET", "/api/domain-settings")]);
   const edit = can("users.edit");
   const roleName = Object.fromEntries(roles.map(r => [r.id, r.name]));
   const login = h("input", { placeholder: "логин", size: 12 });
   const name = h("input", { placeholder: "имя", size: 20 });
   const pwd = h("input", { placeholder: "временный пароль", size: 16 });
+  const isDomain = h("input", { type: "checkbox", disabled: !dom,
+    onchange: () => { pwd.hidden = isDomain.checked; } });
+  const domainPick = h("label", { class: "inline", title: dom ? `Пароль проверяет домен ${dom.upn_suffix}` :
+    "Сначала настройте вход через домен (ниже)" }, isDomain, "входит паролем Windows");
   const roleBoxes = roles.map(r => h("label", { class: "inline" }, h("input", { type: "checkbox", value: r.id }), r.name));
   const checked = boxes => boxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
   const add = () => guarded(async () => {
-    const u = await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, roles: checked(roleBoxes) });
+    const u = await api("POST", "/api/users", { login: login.value, full_name: name.value,
+      password: isDomain.checked ? null : pwd.value, domain: isDomain.checked, roles: checked(roleBoxes) });
     if (u.notice) flash = u.notice;
     await route();
   });
@@ -986,9 +993,10 @@ async function usersScreen() {
     });
     const exceptions = Object.keys(u.overrides).length;
     const makeOwner = () => guarded(async () => { await api("POST", `/api/users/${u.id}/make-owner`); startApp(); });
+    const toDomain = () => guarded(async () => { await api("POST", `/api/users/${u.id}/domain-login`); route(); });
     return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login,
         u.is_owner ? h("div", {}, h("span", { class: "badge" }, "владелец")) : "",
-        currentUser.is_owner && !u.is_owner && !u.blocked ? h("div", {}, h("button", { onclick: makeOwner,
+        currentUser.is_owner && !u.is_owner && !u.blocked && u.auth_kind !== "domain" ? h("div", {}, h("button", { onclick: makeOwner,
           title: "Передать звание владельца этому пользователю" }, "Сделать владельцем")) : ""), h("td", {}, n),
       h("td", {}, u.roles.map(id => roleName[id]).join(", ") || h("span", { class: "muted" }, "нет ролей — ничего не может"),
         exceptions ? h("div", { class: "muted" }, `личных исключений: ${exceptions}`) : "",
@@ -998,21 +1006,44 @@ async function usersScreen() {
         h("div", {}, h("a", { href: `#/user-rights/${u.id}` }, edit ? "Роли и права…" : "Права…"))),
       h("td", {}, h("label", { class: "inline" }, b, "заблокирован")),
       h("td", { class: "muted" }, fmtTime(u.last_login),
-        u.must_change_password ? h("div", {}, "должен сменить пароль") : "",
-        u.has_password ? "" : h("div", {}, "пароль не задан")),
+        u.auth_kind === "domain" ? h("div", {}, "пароль Windows") :
+          u.must_change_password ? h("div", {}, "должен сменить пароль") : "",
+        u.has_password || u.auth_kind === "domain" ? "" : h("div", {}, "пароль не задан")),
       edit ? h("td", {}, h("button", { onclick: save }, "Сохранить")) : h("td"),
-      edit ? h("td", {}, np, " ", h("button", { onclick: reset }, "Сбросить пароль")) : h("td"));
+      edit ? h("td", {}, np, " ", h("button", { onclick: reset, title: u.auth_kind === "domain" ?
+        "Перевести на пароль программы" : "" }, u.auth_kind === "domain" ? "Задать пароль программы" : "Сбросить пароль"),
+        dom && u.auth_kind !== "domain" && !u.is_owner ? h("div", {}, h("button", { onclick: toDomain },
+          "Перевести на пароль Windows")) : "") : h("td"));
   });
+  const dUrl = h("input", { placeholder: "ldaps://dc.company.local", size: 28, value: dom ? dom.url : "" });
+  const dSuffix = h("input", { placeholder: "company.local", size: 16, value: dom ? dom.upn_suffix : "" });
+  const dTls = h("input", { type: "checkbox", checked: dom ? dom.starttls : false });
+  const saveDomain = off => guarded(async () => {
+    const r = await api("PUT", "/api/domain-settings", off ? null :
+      { url: dUrl.value, upn_suffix: dSuffix.value, starttls: dTls.checked });
+    if (r && r.pending) flash = r.message;
+    route();
+  });
+  const domainBox = h("div", {}, h("h2", {}, "Вход паролем Windows (домен)"),
+    h("p", { class: "muted" }, "Сотрудник входит тем же логином и паролем, что и в Windows: отдельный пароль программы не нужен. " +
+      "Уволенного отключают в домене — и он теряет доступ к программе. Владелец всегда входит паролем программы, " +
+      "чтобы войти и тогда, когда домен недоступен. Адрес контроллера меняется только с подтверждением владельца."),
+    edit ? h("div", { class: "toolbar" }, "Контроллер ", dUrl, " домен ", dSuffix,
+      h("label", { class: "inline", title: "Для адреса ldap:// — шифровать соединение командой StartTLS" }, dTls, "StartTLS"),
+      h("button", { onclick: () => saveDomain(false) }, "Сохранить"),
+      dom ? h("button", { onclick: () => saveDomain(true) }, "Выключить") : "")
+      : h("p", {}, dom ? `Настроен: ${dom.url} (${dom.upn_suffix})` : "Не настроен"));
   app.replaceChildren(
     h("h1", {}, "Пользователи"),
     h("p", { class: "muted" }, "Новому пользователю задайте временный пароль: при первом входе программа попросит придумать свой. " +
       "Права даёт роль (можно несколько), а отдельному человеку можно разрешить или запретить что-то сверх роли. " +
       "Заблокированный пользователь не может войти, его открытые окна программы закрываются. Пользователей не удаляют: " +
       "их имена нужны в истории изменений."),
-    edit ? h("div", { class: "toolbar" }, login, name, pwd, h("div", { class: "roles-pick" }, roleBoxes),
+    edit ? h("div", { class: "toolbar" }, login, name, pwd, domainPick, h("div", { class: "roles-pick" }, roleBoxes),
       h("button", { class: "primary", onclick: add }, "Добавить")) : "",
     h("table", {}, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Имя"), h("th", {}, "Роли"), h("th", {}, ""),
-      h("th", {}, "Последний вход"), h("th", {}, ""), h("th", {}, "Пароль")), rows));
+      h("th", {}, "Последний вход"), h("th", {}, ""), h("th", {}, "Пароль")), rows),
+    domainBox);
 }
 
 // Таблица прав «раздел × действие»: строки — разделы, столбцы — действия.
@@ -1133,7 +1164,8 @@ const EVENTS = {
   user_created: "Новый пользователь", user_changed: "Изменён пользователь", user_blocked: "Заблокирован",
   user_unblocked: "Разблокирован", password_reset: "Сброшен пароль", password_changed: "Сменён пароль",
   access_changed: "Изменены права", role_created: "Новая роль", role_changed: "Изменена роль", role_deleted: "Удалена роль",
-  closed_until_changed: "Дата запрета изменения",
+  closed_until_changed: "Дата запрета изменения", login_kind_changed: "Вход паролем Windows",
+  domain_settings_changed: "Настройки входа через домен", login_slowed: "Подбор пароля",
   doc_created: "Создан", doc_changed: "Изменён", doc_posted: "Проведён", doc_unposted: "Отменено проведение",
   doc_marked: "Помечен на удаление", doc_unmarked: "Снята пометка", doc_deleted: "Удалён", doc_moved: "Переставлен в дне",
   catalog_created: "Создан", catalog_changed: "Изменён", catalog_marked: "Помечен на удаление",
@@ -1143,7 +1175,7 @@ const EVENTS = {
 };
 const KINDS = { document: "Документ", user: "Пользователь", role: "Роль", organization: "Организация",
   counterparty: "Контрагент", product: "Товар", warehouse: "Склад", currency: "Валюта", vat_rate: "Ставка НДС",
-  price_kind: "Вид цен", price: "Цена" };
+  price_kind: "Вид цен", price: "Цена", settings: "Настройки" };
 const FIELDS = { doc_date: "дата", warehouse_id: "склад", counterparty_id: "контрагент", currency_id: "валюта",
   prices_include_vat: "цены с НДС", supplier_doc_number: "№ документа поставщика", supplier_doc_date: "дата документа поставщика",
   number: "номер", amount: "сумма", vat_amount: "НДС", posted: "проведён", product_id: "товар", quantity: "количество",

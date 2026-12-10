@@ -2,7 +2,8 @@
 Андрей 10.12.2026).
 
 Опасные действия: права и роли пользователя (включая роли нового пользователя), доступ по
-организациям и складам, права роли, дата запрета изменения, сброс пароля. Если их делает
+организациям и складам, права роли, дата запрета изменения, сброс пароля, перевод на вход
+паролем Windows и адрес контроллера домена (подменив его, можно войти под любым доменным логином). Если их делает
 не владелец, изменение не применяется, а ждёт подтверждения владельца (pending_change);
 владелец подтверждает или отклоняет, автор может отозвать. Действия самого владельца
 применяются сразу — подтверждать их некому (Андрей 10.12.2026: владелец — первый пользователь).
@@ -14,7 +15,8 @@ from . import organizations, rights, users
 from .errors import AccountingError
 
 KINDS = {"access": "права пользователя", "role": "права роли", "closed_until": "дата запрета изменения",
-         "password_reset": "сброс пароля"}
+         "password_reset": "сброс пароля", "domain_login": "вход паролем Windows",
+         "domain_settings": "настройки входа через домен"}
 
 
 class ApprovalError(AccountingError):
@@ -74,6 +76,11 @@ def apply(conn, kind: str, target_id: int, payload: dict) -> None:
         organizations.set_closed_until(conn, target_id, date.fromisoformat(value) if value else None)
     elif kind == "password_reset":
         users.reset_password(conn, target_id, password_hash=payload["password_hash"])
+    elif kind == "domain_login":
+        users.set_domain_login(conn, target_id)
+    elif kind == "domain_settings":
+        from . import domain
+        domain.set_settings(conn, payload.get("settings"))
 
 
 def approve(conn, change_id: int, owner: int) -> dict:

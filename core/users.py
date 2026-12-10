@@ -77,7 +77,7 @@ def _clean_login(login: str) -> str:
     return value
 
 
-_FIELDS = "id, login, full_name, blocked, is_owner, must_change_password, created_at, last_login, " \
+_FIELDS = "id, login, full_name, blocked, is_owner, auth_kind, must_change_password, created_at, last_login, " \
           "password_hash IS NOT NULL AS has_password"
 
 
@@ -107,22 +107,24 @@ def has_users(conn) -> bool:
 
 
 def create_user(conn, login: str, full_name: str, password: str | None, *, roles: list[int] | None = None,
-                must_change_password: bool = True) -> int:
+                must_change_password: bool = True, domain: bool = False) -> int:
     """Новый пользователь. Пароль, выданный администратором, по умолчанию нужно сменить при входе."""
     login = _clean_login(login)
     full_name = (full_name or "").strip()
     if not full_name:
         raise UserError("Укажите имя пользователя")
-    if password is not None:
+    if domain:
+        password = None  # пароль проверяет контроллер домена
+    elif password is not None:
         _validate_password(password, login)
     with conn.transaction():
         if conn.execute("SELECT 1 FROM app_user WHERE lower(login) = lower(%s)", (login,)).fetchone():
             raise UserError(f"Логин «{login}» уже занят")
         uid = conn.execute(
-            "INSERT INTO app_user (login, full_name, password_hash, must_change_password) "
-            "VALUES (%s, %s, %s, %s) RETURNING id",
+            "INSERT INTO app_user (login, full_name, password_hash, must_change_password, auth_kind) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
             (login, full_name, hash_password(password) if password else None,
-             must_change_password and password is not None),
+             must_change_password and password is not None, "domain" if domain else "local"),
         ).fetchone()["id"]
         if roles:
             rights_.set_user_access(conn, uid, roles=roles)
@@ -177,8 +179,9 @@ def reset_password(conn, user_id: int, password: str | None = None, *, password_
     with conn.transaction():
         if password_hash is None:
             password_hash = check_new_password(conn, user_id, password)
-        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true WHERE id = %s",
-                     (password_hash, user_id))
+        # Доменный пользователь при сбросе переходит на пароль программы.
+        conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true, auth_kind = 'local' "
+                     "WHERE id = %s", (password_hash, user_id))
         conn.execute("DELETE FROM login_throttle WHERE key = %s",
                      (_login_key(get_user(conn, user_id)["login"]),))
         conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
@@ -186,8 +189,10 @@ def reset_password(conn, user_id: int, password: str | None = None, *, password_
 
 def change_own_password(conn, user_id: int, old_password: str, new_password: str) -> None:
     with conn.transaction():
-        row = conn.execute("SELECT login, password_hash FROM app_user WHERE id = %s FOR UPDATE",
+        row = conn.execute("SELECT login, password_hash, auth_kind FROM app_user WHERE id = %s FOR UPDATE",
                            (user_id,)).fetchone()
+        if row["auth_kind"] == "domain":
+            raise UserError("Вы входите паролем Windows: он меняется в Windows (Ctrl+Alt+Del → «Сменить пароль»)")
         if row["password_hash"] and not check_password(old_password or "", row["password_hash"]):
             raise UserError("Текущий пароль указан неверно")
         _validate_password(new_password, row["login"])
@@ -195,6 +200,17 @@ def change_own_password(conn, user_id: int, old_password: str, new_password: str
             raise UserError("Новый пароль должен отличаться от текущего")
         conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = false WHERE id = %s",
                      (hash_password(new_password), user_id))
+
+
+def set_domain_login(conn, user_id: int) -> None:
+    """Переводит пользователя на вход паролем домена Windows: пароль программы удаляется."""
+    with conn.transaction():
+        target = get_user(conn, user_id)
+        if target["is_owner"]:
+            raise UserError("Владелец входит паролем программы, чтобы войти и при недоступном домене")
+        conn.execute("UPDATE app_user SET auth_kind = 'domain', password_hash = NULL, must_change_password = false "
+                     "WHERE id = %s", (user_id,))
+        conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
 
 
 def _login_key(login: str) -> str:
@@ -236,7 +252,11 @@ def authenticate(conn, login: str, password: str, now: datetime | None = None, a
             # Пароль даже не проверяется: подбор упирается во время.
             raise AuthError(f"Слишком много неудачных попыток. Повторите через {wait} с")
         row = conn.execute("SELECT * FROM app_user WHERE lower(login) = lower(%s) FOR UPDATE", (login,)).fetchone()
-        ok = check_password(password or "", row["password_hash"] if row else hash_password("x"))
+        if row is not None and row["auth_kind"] == "domain":
+            from . import domain
+            ok = domain.check_password(conn, row["login"], password or "")
+        else:
+            ok = check_password(password or "", row["password_hash"] if row else hash_password("x"))
         if row is None or not ok:
             _fail(conn, addr_key, now, lambda f: min(2 ** (f - 1), ADDR_MAX_DELAY))
             n = _fail(conn, login_key, now,
@@ -314,5 +334,8 @@ def transfer_owner(conn, from_id: int, to_id: int) -> None:
         target = get_user(conn, to_id)
         if target["blocked"]:
             raise UserError("Нельзя сделать владельцем заблокированного пользователя")
+        if target["auth_kind"] != "local":
+            raise UserError("Владелец входит паролем программы (чтобы войти и при недоступном домене): "
+                            "сначала задайте пользователю пароль программы")
         conn.execute("UPDATE app_user SET is_owner = false WHERE id = %s", (from_id,))
         conn.execute("UPDATE app_user SET is_owner = true WHERE id = %s", (to_id,))

@@ -247,6 +247,7 @@ CREATE TABLE app_user (
     password_hash text,
     blocked       boolean NOT NULL DEFAULT false,
     is_owner      boolean NOT NULL DEFAULT false,  -- владелец: подтверждает опасные действия
+    auth_kind     varchar(10) NOT NULL DEFAULT 'local' CHECK (auth_kind IN ('local', 'domain')),
     must_change_password boolean NOT NULL DEFAULT false,
     created_at    timestamptz NOT NULL DEFAULT now(),
     last_login    timestamptz
