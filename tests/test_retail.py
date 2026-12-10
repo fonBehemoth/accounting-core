@@ -66,27 +66,6 @@ def test_margin_per_product(conn, shop):
     assert [r["product_id"] for r in reg.retail_balances(conn)] == [shop["coffee"], shop["tea"]]
 
 
-def test_margin_with_or_without_vat(conn, data):
-    set_seven_percent_tea(conn, data)
-    results = {}
-    for includes_vat in (False, True):
-        org = organizations.create_organization(conn, f"Clara Dubois Retail {int(includes_vat)}")
-        organizations.set_cost_method(conn, org, "retail")
-        organizations.set_margin_includes_vat(conn, org, includes_vat)
-        if not includes_vat:
-            kind = prices.create_kind(conn, "Розничная")
-            prices.set_price(conn, kind, data["coffee"], date(2026, 12, 1), 120)
-            prices.set_price(conn, kind, data["tea"], date(2026, 12, 1), 60)
-        for product, cost in (("coffee", 80), ("tea", 50)):
-            docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data[product], 10, cost)],
-                                 post=True, organization_id=org)
-        i = docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 5)], post=True,
-                                 organization_id=org)
-        results[includes_vat] = line(conn, i)
-    # Процент по каждому товару с одной ставкой НДС: оба варианта дают одну себестоимость.
-    assert results[False] == results[True] == (D("600.00"), D("100.00"), D("100.00"), D("400.00"))
-
-
 def test_sold_out_takes_all_margin(conn, shop):
     receive(conn, shop, 1, 3, "33.33")
     receive(conn, shop, 1, 7, "51.17", product="tea")
@@ -192,8 +171,6 @@ def test_receipt_needs_sale_price(conn, shop):
 
 def test_policy_locked_after_posting(conn, shop):
     receive(conn, shop, 1, 1, 80)
-    with pytest.raises(OrganizationError, match="НДС в наценке"):
-        organizations.set_margin_includes_vat(conn, shop["org"], True)
     with pytest.raises(OrganizationError, match="метод себестоимости"):
         organizations.set_cost_method(conn, shop["org"], "average")
 

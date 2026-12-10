@@ -72,8 +72,6 @@ CREATE TABLE catalog_organization (
     -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО,
     -- retail — по цене продажи (розница: товар учитывается в ценах продажи, наценка отдельно).
     cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo', 'retail')),
-    -- Метод «по цене продажи»: входит ли НДС в торговую наценку при расчёте среднего процента.
-    margin_includes_vat boolean NOT NULL DEFAULT false,
     deletion_mark boolean NOT NULL DEFAULT false
 );
 

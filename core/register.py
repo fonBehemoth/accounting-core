@@ -265,18 +265,16 @@ def recalc_retail(conn, key: Key, since: date) -> None:
     Средний процент наценки — за месяц по складу и товару (П(С)БО 9, п. 21; решение Андрея 10.12.2026 —
     по каждому товару, чтобы себестоимость продажи была точной):
       (наценка на начало месяца + наценка поступивших) / (продажная стоимость на начало + поступивших).
-    Настройка организации margin_includes_vat:
-    - да: процент считается от продажной стоимости с НДС, НДС входит в наценку;
-      НДС из списанной наценки выделяется пропорционально;
-    - нет: НДС в продажной стоимости расхода считается по ставке строки, а процент наценки —
-      от продажной стоимости без НДС.
+    НДС в продажной стоимости расхода считается по ставке строки (или товара), процент наценки —
+    от продажной стоимости без НДС. (Настройка «НДС в наценке» убрана по решению Андрея 10.12.2026:
+    при расчёте по товару с одной ставкой оба варианта дают одну себестоимость.)
     Если за месяц товар продан целиком — списываются вся его наценка и весь НДС (без копеек в хвосте).
     Вызывающий код должен заранее заблокировать сочетание (lock_dims).
     """
     decimals = _money_decimals(conn)
     month = _first_of_month(since)
-    org = conn.execute("SELECT margin_includes_vat, vat_payer FROM catalog_organization WHERE id = %s",
-                       (key[0],)).fetchone()
+    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
+                         (key[0],)).fetchone()["vat_payer"]
     params = {"o": key[0], "w": key[1], "p": key[2], "m": month}
     opening = conn.execute(
         """
@@ -305,15 +303,14 @@ def recalc_retail(conn, key: Key, since: date) -> None:
         ORDER BY r.period, r.recorder_id, r.line_no
         """, params).fetchall()
     updates = _retail_group(rows, Decimal(opening["b"]), Decimal(opening["v"]), Decimal(opening["m"]),
-                            org["margin_includes_vat"], org["vat_payer"], decimals)
+                            payer, decimals)
     if updates:
         with conn.cursor() as cur:
             cur.executemany("UPDATE reg_retail_movement SET vat = %s, margin = %s "
                             "WHERE recorder_id = %s AND line_no = %s", updates)
 
 
-def _retail_group(rows, b0: Decimal, v0: Decimal, m0: Decimal, includes_vat: bool, payer: bool,
-                  decimals: int) -> list[tuple]:
+def _retail_group(rows, b0: Decimal, v0: Decimal, m0: Decimal, payer: bool, decimals: int) -> list[tuple]:
     """Месяц за месяцем по одному товару склада: НДС и наценка строк расхода. Возвращает изменения."""
     unit = Decimal(1).scaleb(-decimals)
     by_month: dict[date, list] = {}
@@ -331,11 +328,6 @@ def _retail_group(rows, b0: Decimal, v0: Decimal, m0: Decimal, includes_vat: boo
         sold_all = bool(out) and bt - b_out == 0
         if not out:
             vats, margins = [], []
-        elif includes_vat:
-            total = vt + mt if sold_all else _ratio(b_out * (vt + mt), bt, unit)
-            v_out = vt if sold_all else _ratio(b_out * vt, bt, unit)
-            vats = distribute(v_out, weights, decimals)
-            margins = distribute(total - v_out, weights, decimals)
         else:
             if sold_all:
                 vats = distribute(vt, weights, decimals)

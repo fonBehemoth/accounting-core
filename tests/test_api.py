@@ -240,8 +240,8 @@ def test_prices_api(client, ids):
 def test_retail_method_api(client, ids):
     org_id = client.get("/api/organizations").json()[0]["id"]
     org = client.put(f"/api/organizations/{org_id}", json={
-        "name": "Keller Logistics LLC", "cost_method": "retail", "margin_includes_vat": True}).json()
-    assert (org["cost_method"], org["margin_includes_vat"]) == ("retail", True)
+        "name": "Keller Logistics LLC", "cost_method": "retail"}).json()
+    assert org["cost_method"] == "retail"
     kind = client.post("/api/price-kinds", json={"name": "Розничная"}).json()
     for day, price in (("2026-12-01", "15"), ("2026-12-05", "18")):
         client.post("/api/prices", json={"price_kind_id": kind["id"], "product_id": ids["coffee"],

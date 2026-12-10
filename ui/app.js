@@ -142,19 +142,13 @@ async function organizationsScreen() {
     const method = h("select", { disabled: o.has_documents,
       title: o.has_documents ? "Есть документы — метод изменить нельзя" : "" },
       Object.entries(COST_METHODS).map(([k, v]) => h("option", { value: k, selected: k === o.cost_method }, v)));
-    // Метод «по цене продажи»: входит ли НДС в торговую наценку (учётная политика, как и метод).
-    const marginVat = h("input", { type: "checkbox", checked: o.margin_includes_vat, disabled: o.has_documents });
-    const marginLabel = h("label", { class: "inline" }, marginVat, "НДС в наценке");
-    const showMargin = () => { marginLabel.style.display = method.value === "retail" ? "" : "none"; };
-    method.addEventListener("change", showMargin);
-    showMargin();
     const save = () => guarded(async () => {
       await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value, vat_payer: payer.checked,
-        ...(o.has_documents ? {} : { cost_method: method.value, margin_includes_vat: marginVat.checked }) });
+        ...(o.has_documents ? {} : { cost_method: method.value }) });
       route();
     });
     return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
-      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method, " ", marginLabel),
+      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
