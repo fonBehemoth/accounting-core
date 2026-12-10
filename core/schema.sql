@@ -43,22 +43,12 @@ CREATE TABLE catalog_price_kind (
 );
 CREATE UNIQUE INDEX catalog_price_kind_default ON catalog_price_kind (is_default) WHERE is_default;
 
--- Справочник «Группы наценки» (метод «по цене продажи»): товары с близкой наценкой.
--- Средний процент наценки считается отдельно по складу и группе.
-CREATE TABLE catalog_margin_group (
-    id          bigserial PRIMARY KEY,
-    name        varchar(150) NOT NULL UNIQUE,
-    deletion_mark boolean NOT NULL DEFAULT false
-);
-
 -- Справочник «Товары». vat_rate_id — ставка НДС по умолчанию (пусто — общая ставка по умолчанию).
--- margin_group_id — группа наценки (пусто — «без группы», тоже отдельная группа).
 CREATE TABLE catalog_product (
     id          bigserial PRIMARY KEY,
     code        varchar(20)  NOT NULL UNIQUE,
     name        varchar(150) NOT NULL,
     vat_rate_id bigint REFERENCES catalog_vat_rate(id),
-    margin_group_id bigint REFERENCES catalog_margin_group(id),
     deletion_mark boolean NOT NULL DEFAULT false
 );
 

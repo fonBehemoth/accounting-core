@@ -45,9 +45,7 @@ def retail_balances(on: date | None = None, organization_id: int | None = None,
     names = catalogs.names(conn)
     org_names = {o["id"]: o["name"] for o in orgs.list_organizations(conn)}
     rows = reg.retail_balances(conn, on, organization_id, warehouse_id)
-    groups = {g["id"]: g["name"] for g in catalogs.list_margin_groups(conn)}
     for r in rows:
-        r["margin_group"] = groups.get(r["margin_group_id"], "Без группы")
         r["organization"] = org_names[r["organization_id"]]
         r["warehouse"] = names["warehouse"][r["warehouse_id"]]
     return rows

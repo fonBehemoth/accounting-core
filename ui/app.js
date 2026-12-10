@@ -78,74 +78,41 @@ function catalogScreen(kind, title) {
     // У товара — ставка НДС по умолчанию, у склада — вид цен, по которым он продаёт.
     const isProduct = kind === "products";
     const field_ = isProduct ? "vat_rate_id" : "price_kind_id";
-    const [items, refs, groups] = await Promise.all([api("GET", `/api/${kind}`),
-      api("GET", isProduct ? "/api/vat-rates" : "/api/price-kinds"),
-      isProduct ? api("GET", "/api/margin-groups") : []]);
-    // Группа наценки товара — для метода «по цене продажи»; после проведения в рознице не меняется.
-    const groupSelect = (value) => h("select", {}, h("option", { value: "" }, "без группы"),
-      selectable(groups, value).map(g => h("option", { value: g.id, selected: g.id === value }, g.name + markedSuffix(g))));
+    const [items, refs] = await Promise.all([api("GET", `/api/${kind}`),
+      api("GET", isProduct ? "/api/vat-rates" : "/api/price-kinds")]);
     const def = refs.find(r => r.is_default);
     const refTitle = isProduct ? "Ставка НДС" : "Вид цен продажи";
     const rateSelect = (value) => h("select", {}, h("option", { value: "" }, `по умолчанию (${def ? def.name : "—"})`),
       selectable(refs, value).map(r => h("option", { value: r.id, selected: r.id === value }, r.name + markedSuffix(r))));
-    const extra = (sel, grp) => ({ [field_]: sel.value ? Number(sel.value) : null,
-      ...(grp ? { margin_group_id: grp.value ? Number(grp.value) : null } : {}) });
+    const extra = sel => ({ [field_]: sel.value ? Number(sel.value) : null });
     const withVat = true;
     const code = h("input", { placeholder: "Код" });
     const name = h("input", { placeholder: "Наименование", size: 40 });
     const rate = rateSelect(null);
-    const group = isProduct ? groupSelect(null) : null;
     const add = () => guarded(async () => {
-      await api("POST", `/api/${kind}`, { code: code.value, name: name.value, ...extra(rate, group) });
+      await api("POST", `/api/${kind}`, { code: code.value, name: name.value, ...extra(rate) });
       route();
     });
     const rows = items.map(it => {
       const c = h("input", { value: it.code });
       const n = h("input", { value: it.name, size: 40 });
       const r = rateSelect(it[field_]);
-      const g = isProduct ? groupSelect(it.margin_group_id) : null;
       const save = () => guarded(async () => {
-        // Группу отправляем, только если её поменяли: у проведённого в рознице товара она закрыта.
-        const changed = g && (g.value ? Number(g.value) : null) !== it.margin_group_id;
-        await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value, ...extra(r, changed ? g : null) });
+        await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value, ...extra(r) });
         route();
       });
       return h("tr", { class: it.deletion_mark ? "marked" : "" }, h("td", {}, c), h("td", {}, n),
-        withVat ? h("td", {}, r) : "", g ? h("td", {}, g) : "",
+        withVat ? h("td", {}, r) : "",
         h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton(kind, it)));
     });
     app.replaceChildren(
       h("h1", {}, title),
       h("div", { class: "toolbar" }, code, name, withVat ? field(refTitle, rate) : "",
-        group ? field("Группа наценки", group) : "",
         h("button", { class: "primary", onclick: add }, "Добавить")),
       h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"),
-        withVat ? h("th", {}, refTitle) : "", group ? h("th", {}, "Группа наценки") : "", h("th", {}, "")), rows),
+        withVat ? h("th", {}, refTitle) : "", h("th", {}, "")), rows),
     );
   };
-}
-
-// ---------- Группы наценки ----------
-
-async function marginGroupsScreen() {
-  const items = await api("GET", "/api/margin-groups");
-  const name = h("input", { placeholder: "Наименование группы", size: 40 });
-  const add = () => guarded(async () => { await api("POST", "/api/margin-groups", { name: name.value }); route(); });
-  const rows = items.map(g => {
-    const n = h("input", { value: g.name, size: 40 });
-    const save = () => guarded(async () => { await api("PUT", `/api/margin-groups/${g.id}`, { name: n.value }); route(); });
-    return h("tr", { class: g.deletion_mark ? "marked" : "" }, h("td", {}, n),
-      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("margin-groups", g)));
-  });
-  app.replaceChildren(
-    h("h1", {}, "Группы наценки"),
-    h("p", { class: "muted" }, "Для организаций с методом «По цене продажи»: средний процент наценки считается отдельно " +
-      "по складу и группе. Объединяйте товары с близкой наценкой. Группу указывают в карточке товара; " +
-      "товары без группы считаются вместе."),
-    h("div", { class: "toolbar" }, name, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 2, class: "muted" }, "Групп нет"))),
-  );
 }
 
 // ---------- Организации ----------
@@ -761,9 +728,9 @@ async function balancesScreen(params) {
     h("p", { class: "muted" }, "Стоимость — в основной валюте, по себестоимости отдельно для каждой организации и склада. " +
       "У организаций с методом «По цене продажи» — в ценах продажи (с НДС); их себестоимость — в таблице ниже."),
     retail.length ? h("div", {}, h("h2", {}, "Торговая наценка (метод «По цене продажи»)"),
-      h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Группа наценки"), h("th", { class: "num" }, "В ценах продажи"),
+      h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", { class: "num" }, "В ценах продажи"),
         h("th", { class: "num" }, "НДС в них"), h("th", { class: "num" }, "Наценка"), h("th", { class: "num" }, "Себестоимость")),
-        retail.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.margin_group),
+        retail.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse),
           h("td", { class: "num" }, fmtMoney(r.retail)), h("td", { class: "num" }, fmtMoney(r.vat)),
           h("td", { class: "num" }, fmtMoney(r.margin)), h("td", { class: "num" }, fmtMoney(r.cost)))))) : "",
   );
@@ -842,7 +809,6 @@ async function route() {
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
     else if (parts[0] === "prices") await pricesScreen(params);
-    else if (parts[0] === "margin-groups") await marginGroupsScreen();
     else if (parts[0] === "currency") await currencyRatesScreen(Number(parts[1]));
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));

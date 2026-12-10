@@ -34,7 +34,7 @@ def test_catalogs_crud_and_duplicate_code(client):
     assert r.status_code == 201
     pid = r.json()["id"]
     assert client.put(f"/api/products/{pid}", json={"code": "P-1", "name": "Green tea"}).status_code == 200
-    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea", "deletion_mark": False, "vat_rate_id": None, "margin_group_id": None}]
+    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea", "deletion_mark": False, "vat_rate_id": None}]
     dup = client.post("/api/products", json={"code": "P-1", "name": "Other"})
     assert dup.status_code == 400 and "уже занят" in dup.json()["message"]
     assert client.post("/api/warehouses", json={"code": "", "name": "X"}).status_code == 400
@@ -275,11 +275,3 @@ def test_revaluation_preview_shows_impairment(client, ids):
         "lines": [{"product_id": ids["coffee"], "quantity": "10", "old_price": "15", "price": "9"}]})
     assert r.status_code == 200, r.text
     assert r.json()["lines"][0]["loss"] == "25.00"                     # 9 без НДС = 7.50; 10 × 2.50
-
-
-def test_margin_groups_api(client, ids):
-    g = client.post("/api/margin-groups", json={"name": "Кофе и чай"}).json()
-    r = client.put(f"/api/products/{ids['coffee']}", json={"code": "P-001", "name": "Coffee beans 1 kg",
-                                                           "margin_group_id": g["id"]})
-    assert r.json()["margin_group_id"] == g["id"]
-    assert client.post(f"/api/margin-groups/{g['id']}/mark", json={"mark": True}).status_code == 204

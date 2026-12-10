@@ -208,28 +208,3 @@ def test_sale_gross_profit_and_purchase(conn, shop):
                              post=True, counterparty_id=buyer, prices_include_vat=True)
     ln = docs.get_document(conn, s)["lines"][0]
     assert (ln["net_amount"], ln["cost"]) == (D("200.00"), D("160.00"))
-
-
-def test_margin_groups(conn, shop):
-    food = catalogs.create_margin_group(conn, "Кофе и чай")
-    sweets = catalogs.create_margin_group(conn, "Сахар")
-    catalogs.set_product_margin_group(conn, shop["coffee"], food)
-    catalogs.set_product_margin_group(conn, shop["tea"], sweets)
-    receive(conn, shop, 1, 10, 80)                    # кофе: наценка 200
-    receive(conn, shop, 1, 10, 50, product="tea")     # чай: наценка 0
-    i = issue(conn, shop, 2, 5)
-    # По группе: только кофе — себестоимость ровно закупочная (в общем складе было бы 433.33).
-    assert line(conn, i) == (D("600.00"), D("100.00"), D("100.00"), D("400.00"))
-    rows = reg.retail_balances(conn)
-    assert [(r["margin_group_id"], r["margin"]) for r in rows] == [(food, 100), (sweets, 0)]
-    with pytest.raises(catalogs.CatalogError, match="группу наценки изменить нельзя"):
-        catalogs.set_product_margin_group(conn, shop["coffee"], sweets)
-
-
-def test_margin_group_deletion_kept_while_used(conn, shop):
-    from core import deletion
-    g = catalogs.create_margin_group(conn, "Напитки")
-    catalogs.set_product_margin_group(conn, shop["coffee"], g)
-    deletion.set_mark(conn, "margin_group", g, True)
-    result = deletion.delete_marked(conn)
-    assert result["kept"][0]["reason"].startswith("указана в товарах")
