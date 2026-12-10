@@ -124,3 +124,56 @@ def test_totals_amounts_match_movements_after_recalculation(conn, data):
                          "sum(amount) FILTER (WHERE movement = 'expense') AS e FROM reg_stock_movement").fetchone()
     assert (totals["r"], totals["e"]) == (moves["r"], moves["e"])
     assert value(conn, data) == totals["r"] - totals["e"]
+
+
+# --- ФИФО -----------------------------------------------------------------------------------
+
+@pytest.fixture
+def fifo(conn, data):
+    organizations.set_cost_method(conn, data["org"], "fifo")
+
+
+def test_fifo_takes_earliest_batches(conn, data, fifo):
+    receipt(conn, data, 1, 10, 100)
+    receipt(conn, data, 2, 10, 130)
+    i1 = issue(conn, data, 3, 4)          # из первой партии: 400
+    i2 = issue(conn, data, 4, 8)          # 6 × 100 + 2 × 130 = 860
+    assert (cost(conn, i1), cost(conn, i2)) == ([D("400.00")], [D("860.00")])
+    assert value(conn, data) == D("1040.00")   # 8 × 130
+
+
+def test_fifo_backdated_receipt_changes_batches(conn, data, fifo):
+    receipt(conn, data, 1, 5, 100)
+    receipt(conn, data, 5, 5, 300)
+    i = issue(conn, data, 10, 7)          # 5 × 100 + 2 × 300 = 1100
+    assert cost(conn, i) == [D("1100.00")]
+    receipt(conn, data, 3, 5, 200)        # задним числом между партиями: 5 × 100 + 2 × 200 = 900
+    assert cost(conn, i) == [D("900.00")]
+
+
+def test_fifo_recalc_starts_from_partially_used_batch(conn, data, fifo):
+    receipt(conn, data, 1, 3, 10)         # 30.00
+    issue(conn, data, 2, 1)               # 10.00, в партии осталось 2 на 20.00
+    receipt(conn, data, 3, 3, 20)         # 60.00
+    i = issue(conn, data, 10, 3)          # 2 × 10 + 1 × 20 = 40
+    assert cost(conn, i) == [D("40.00")]
+    # Изменение после 2-го числа: пересчёт начинается с остатка партий на 5-е.
+    j = issue(conn, data, 5, 1)           # из остатка первой партии (2 шт. на 20.00): 10
+    assert cost(conn, j) == [D("10.00")]
+    assert cost(conn, i) == [D("50.00")]  # теперь 1 × 10 + 2 × 20
+
+
+def test_fifo_rounding_has_no_tail(conn, data, fifo):
+    receipt(conn, data, 1, 3, "3.33")     # 9.99
+    a = issue(conn, data, 2, 1)
+    b = issue(conn, data, 3, 1)
+    c = issue(conn, data, 4, 1)
+    assert sum(cost(conn, a) + cost(conn, b) + cost(conn, c)) == D("9.99") and value(conn, data) == 0
+
+
+def test_cost_method_cannot_change_after_posting(conn, data):
+    receipt(conn, data, 1, 1, 10)
+    with pytest.raises(organizations.OrganizationError, match="метод себестоимости изменить нельзя"):
+        organizations.set_cost_method(conn, data["org"], "fifo")
+    with pytest.raises(organizations.OrganizationError, match="Неизвестный"):
+        organizations.set_cost_method(conn, data["org"], "lifo")

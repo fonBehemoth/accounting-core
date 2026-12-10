@@ -16,6 +16,7 @@ def main():
     db.create_schema(conn)
     keller = organizations.create_organization(conn, "Keller Logistics LLC")   # КЛ
     dubois = organizations.create_organization(conn, "Dubois Trade SARL")      # ДТ
+    organizations.set_cost_method(conn, dubois, "fifo")                        # для примера — ФИФО
     supplier = counterparties.create_counterparty(conn, "Clara Dubois Coffee Import", "14360570")
     customer = counterparties.create_counterparty(conn, "FOP Daniel Keller", "1759013776")
     main_wh = catalogs.create_warehouse(conn, "WH-01", "Main warehouse (Keller Logistics)")

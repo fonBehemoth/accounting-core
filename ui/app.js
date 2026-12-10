@@ -134,12 +134,16 @@ async function organizationsScreen() {
     const p = h("input", { value: o.prefix, size: 5, maxlength: 3, disabled: o.has_documents,
       title: o.has_documents ? "Есть документы — префикс изменить нельзя" : "" });
     const payer = h("input", { type: "checkbox", checked: o.vat_payer });
+    const method = h("select", { disabled: o.has_documents,
+      title: o.has_documents ? "Есть документы — метод изменить нельзя" : "" },
+      Object.entries(COST_METHODS).map(([k, v]) => h("option", { value: k, selected: k === o.cost_method }, v)));
     const save = () => guarded(async () => {
-      await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value, vat_payer: payer.checked });
+      await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value, vat_payer: payer.checked,
+        ...(o.has_documents ? {} : { cost_method: method.value }) });
       route();
     });
     return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
-      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")),
+      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
@@ -148,7 +152,7 @@ async function organizationsScreen() {
     h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПР-000015). " +
       "Программа предлагает его по названию; после первого документа изменить префикс нельзя."),
     h("div", { class: "toolbar" }, name, prefix, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, ""), h("th", {}, "")), rows),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, "Себестоимость"), h("th", {}, ""), h("th", {}, "")), rows),
   );
 }
 
@@ -268,6 +272,7 @@ async function currencyRatesScreen(id) {
 
 // ---------- Ставки НДС ----------
 
+const COST_METHODS = { average: "Средневзвешенная", fifo: "ФИФО" };
 const VAT_KINDS = { rate: "Процент", exempt: "Не облагается", not_payer: "Без НДС (не плательщик)" };
 
 async function vatRatesScreen() {

@@ -27,6 +27,7 @@ class OrganizationIn(BaseModel):
     name: str
     prefix: str | None = None  # пусто — программа подберёт по названию
     vat_payer: bool | None = None  # не передано — не менять (новая — плательщик)
+    cost_method: Literal["average", "fifo"] | None = None  # не передано — не менять (новая — средняя)
 
 
 class Organization(BaseModel):
@@ -35,6 +36,7 @@ class Organization(BaseModel):
     prefix: str
     has_documents: bool  # есть документы — префикс менять нельзя
     vat_payer: bool
+    cost_method: str  # average — средневзвешенная, fifo — ФИФО
     deletion_mark: bool
 
 

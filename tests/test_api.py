@@ -213,3 +213,9 @@ def test_currencies_and_rates(client):
                        json={"rate_date": "2026-12-01", "rate": "1"}).status_code == 400
     assert client.delete(f"/api/currencies/{eur}/rates/2026-12-01").status_code == 204
     assert client.post(f"/api/currencies/{eur}/mark", json={"mark": True}).status_code == 204
+
+
+def test_organization_cost_method(client):
+    org = client.post("/api/organizations", json={"name": "Dubois Trade", "cost_method": "fifo"}).json()
+    assert org["cost_method"] == "fifo"
+    assert client.put(f"/api/organizations/{org['id']}", json={"name": "Dubois Trade", "cost_method": "lifo"}).status_code == 422

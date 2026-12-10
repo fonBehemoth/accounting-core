@@ -4,9 +4,11 @@
 Движение «приход» увеличивает остаток, «расход» уменьшает. Остатки разных организаций
 ведутся раздельно, даже на общем складе.
 
-Себестоимость — средневзвешенная по каждой операции, отдельно по организации, складу и товару:
-расход списывает стоимость = количество × (стоимость остатка / количество остатка) на момент
-документа. Если списывается весь остаток — списывается вся его стоимость (без копеек «в хвосте»).
+Себестоимость считается отдельно по организации, складу и товару, методом организации:
+- средневзвешенная (average): расход списывает количество × (стоимость остатка / количество остатка)
+  на момент документа;
+- ФИФО (fifo): расход списывает стоимость самых ранних по времени поступления партий.
+Если списывается весь остаток (вся партия) — списывается вся его стоимость (без копеек «в хвосте»).
 При изменении задним числом стоимость всех более поздних расходов пересчитывается.
 
 Порядок событий: день документа, затем порядковый номер документа в этом дне
@@ -180,9 +182,14 @@ def recalc_costs(conn, affected: dict[Key, date]) -> None:
     if not affected:
         return
     unit = Decimal(1).scaleb(-_money_decimals(conn))
+    methods = {r["id"]: r["cost_method"] for r in conn.execute(
+        "SELECT id, cost_method FROM catalog_organization WHERE id = ANY(%s)",
+        (list({k[0] for k in affected}),)).fetchall()}
     changes = []  # (recorder_id, line_no, новая стоимость, разница, месяц, ключ)
     for key, since in affected.items():
         qty, amt = _opening(conn, key, since)
+        fifo = methods[key[0]] == "fifo"
+        layers = _fifo_opening(conn, key, since, qty, amt) if fifo else None
         rows = conn.execute(
             "SELECT m.recorder_id, m.line_no, m.period, m.movement, m.quantity, m.amount "
             "FROM reg_stock_movement m JOIN document d ON d.id = m.recorder_id "
@@ -192,9 +199,13 @@ def recalc_costs(conn, affected: dict[Key, date]) -> None:
             if r["movement"] == RECEIPT:
                 qty += r["quantity"]
                 amt += r["amount"]
+                if fifo:
+                    layers.append([r["quantity"], r["amount"]])
                 continue
             if qty <= 0:  # остаток в минусе: проверка остатков уже отклонила бы такую операцию
                 cost = Decimal(0).quantize(unit)
+            elif fifo:
+                cost = _fifo_take(layers, r["quantity"], unit)
             elif r["quantity"] >= qty:
                 cost = amt  # списывается весь остаток — вся его стоимость
             else:
@@ -216,6 +227,52 @@ def recalc_costs(conn, affected: dict[Key, date]) -> None:
             "UPDATE reg_stock_totals SET expense_amount = expense_amount + %s "
             "WHERE organization_id = %s AND warehouse_id = %s AND product_id = %s AND month = %s",
             [(delta, *key, month) for (key, month), delta in deltas.items() if delta])
+
+
+def _fifo_opening(conn, key: Key, since: date, qty: Decimal, amt: Decimal) -> list[list]:
+    """Партии ФИФО на начало дня since: последние по времени приходы, покрывающие остаток.
+
+    Самая ранняя из них может быть израсходована частично; её стоимость = стоимость остатка
+    минус стоимость остальных (целых) партий — так она точно совпадает с итогами регистра.
+    """
+    if qty <= 0:
+        return []
+    layers = []
+    covered = Decimal(0)
+    with conn.cursor(name="fifo_opening") as cur:  # читаем с конца, пока не покроем остаток
+        cur.execute(
+            "SELECT m.quantity, m.amount FROM reg_stock_movement m JOIN document d ON d.id = m.recorder_id "
+            "WHERE m.organization_id = %s AND m.warehouse_id = %s AND m.product_id = %s "
+            "AND m.period < %s AND m.movement = 'receipt' "
+            "ORDER BY m.period DESC, d.day_order DESC, m.line_no DESC", (*key, since))
+        for r in cur:
+            if covered + r["quantity"] >= qty:
+                rest = qty - covered
+                full_amount = sum((a for _, a in layers), Decimal(0))
+                layers.append([rest, amt - full_amount])
+                break
+            layers.append([r["quantity"], r["amount"]])
+            covered += r["quantity"]
+    layers.reverse()
+    return layers
+
+
+def _fifo_take(layers: list[list], quantity: Decimal, unit: Decimal) -> Decimal:
+    """Списывает quantity из самых ранних партий; возвращает их стоимость."""
+    cost = Decimal(0)
+    while quantity > 0 and layers:
+        layer = layers[0]
+        if quantity >= layer[0]:  # партия целиком
+            cost += layer[1]
+            quantity -= layer[0]
+            layers.pop(0)
+        else:
+            part = (layer[1] * quantity / layer[0]).quantize(unit, rounding=ROUND_HALF_UP)
+            layer[0] -= quantity
+            layer[1] -= part
+            cost += part
+            quantity = 0
+    return cost
 
 
 def _money_decimals(conn) -> int:

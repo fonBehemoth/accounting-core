@@ -107,7 +107,7 @@ def list_organizations(conn) -> list[dict]:
     return conn.execute(_SELECT + " ORDER BY o.name").fetchall()
 
 
-_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.deletion_mark, "
+_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.cost_method, o.deletion_mark, "
            "EXISTS (SELECT 1 FROM document d WHERE d.organization_id = o.id) AS has_documents "
            "FROM catalog_organization o")
 
@@ -134,3 +134,27 @@ def set_vat_payer(conn, organization_id: int, vat_payer: bool) -> None:
     if conn.execute("UPDATE catalog_organization SET vat_payer = %s WHERE id = %s",
                     (bool(vat_payer), organization_id)).rowcount == 0:
         raise OrganizationError(f"Организация {organization_id} не найдена")
+
+
+COST_METHODS = {"average": "Средневзвешенная", "fifo": "ФИФО"}
+
+
+def set_cost_method(conn, organization_id: int, method: str) -> None:
+    """Метод оценки выбытия запасов (учётная политика организации).
+
+    Пока у организации есть проведённые движения, метод не меняется: иначе себестоимость
+    уже закрытых периодов тихо изменилась бы. Смена метода с даты — позже.
+    """
+    if method not in COST_METHODS:
+        raise OrganizationError(f"Неизвестный метод себестоимости: {method}")
+    with conn.transaction():
+        org = get_organization(conn, organization_id)
+        if org["cost_method"] == method:
+            return
+        conn.execute("SELECT id FROM catalog_organization WHERE id = %s FOR UPDATE", (organization_id,))
+        if conn.execute("SELECT 1 FROM reg_stock_movement WHERE organization_id = %s LIMIT 1",
+                        (organization_id,)).fetchone():
+            raise OrganizationError(
+                f"У организации «{org['name']}» уже есть проведённые документы — метод себестоимости "
+                "изменить нельзя")
+        conn.execute("UPDATE catalog_organization SET cost_method = %s WHERE id = %s", (method, organization_id))

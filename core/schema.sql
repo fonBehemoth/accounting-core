@@ -57,6 +57,8 @@ CREATE TABLE catalog_organization (
     name        varchar(150) NOT NULL,
     prefix      varchar(3)   NOT NULL UNIQUE,
     vat_payer   boolean      NOT NULL DEFAULT true,  -- плательщик НДС
+    -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО.
+    cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo')),
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
