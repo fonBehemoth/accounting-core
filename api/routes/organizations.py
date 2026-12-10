@@ -2,15 +2,17 @@ from fastapi import APIRouter, Depends
 
 from core import organizations as orgs
 
-from ..deps import get_conn, need
+from ..deps import current_user, get_conn, need
 from ..schemas import Organization, OrganizationIn, PrefixSuggestion
 
 router = APIRouter(prefix="/organizations", tags=["Организации"])
 
 
 @router.get("", response_model=list[Organization], dependencies=[need("organizations.view")])
-def list_organizations(conn=Depends(get_conn)):
-    return orgs.list_organizations(conn)
+def list_organizations(conn=Depends(get_conn), user=Depends(current_user)):
+    """Только организации, к которым у пользователя есть доступ."""
+    allowed = user["scope"]["organizations"]
+    return [o for o in orgs.list_organizations(conn) if allowed is None or o["id"] in allowed]
 
 
 @router.get("/suggest-prefix", response_model=PrefixSuggestion, dependencies=[need("organizations.view")])

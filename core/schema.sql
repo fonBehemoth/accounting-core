@@ -289,3 +289,15 @@ CREATE TABLE user_right (
     allowed    boolean NOT NULL,  -- true — разрешить сверх ролей, false — запретить
     PRIMARY KEY (user_id, right_code)
 );
+
+-- Доступ пользователя по организациям и складам. Нет строк — доступны все (по умолчанию).
+CREATE TABLE user_organization (
+    user_id         bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    organization_id bigint NOT NULL REFERENCES catalog_organization(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, organization_id)
+);
+CREATE TABLE user_warehouse (
+    user_id      bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    warehouse_id bigint NOT NULL REFERENCES catalog_warehouse(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, warehouse_id)
+);

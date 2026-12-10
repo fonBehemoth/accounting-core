@@ -24,8 +24,12 @@ def _full(conn, doc_id: int, user: dict) -> dict:
     return rights.hide_document(_names(conn, docs.get_document(conn, doc_id)), user["rights"])
 
 
-def _doc_type(conn, doc_id: int) -> str:
-    return docs.get_document(conn, doc_id)["doc_type"]
+def _doc_type(conn, doc_id: int, user: dict | None = None) -> str:
+    """Вид документа; с user — заодно проверка доступа к его организации и складу."""
+    doc = docs.get_document(conn, doc_id)
+    if user is not None:
+        rights.require_scope(conn, user["scope"], doc["organization_id"], doc["warehouse_id"])
+    return doc["doc_type"]
 
 
 def _names(conn, doc: dict) -> dict:
@@ -47,6 +51,7 @@ def revaluation_lines(organization_id: int, warehouse_id: int, on: date, conn=De
                       user=Depends(current_user)):
     """Строки переоценки по изменению цен продажи склада на дату (остаток на начало дня)."""
     rights.require_doc_edit(user["rights"], "revaluation")
+    rights.require_scope(conn, user["scope"], organization_id, warehouse_id)
     names = catalogs.names(conn)
     rows = retail.revaluation_lines(conn, organization_id, warehouse_id, on)
     for r in rows:
@@ -59,13 +64,15 @@ def list_documents(start: date, end: date, doc_type: str | None = None, conn=Dep
                    user=Depends(current_user)):
     """Только виды документов, которые пользователь может смотреть; суммы — по праву их видеть."""
     rows = [d for d in docs.list_documents(conn, start, end, doc_type)
-            if f"{d['doc_type']}.view" in user["rights"]]
+            if f"{d['doc_type']}.view" in user["rights"]
+            and rights.in_scope(user["scope"], d["organization_id"], d["warehouse_id"])]
     return [rights.hide_document(d, user["rights"]) for d in rows]
 
 
 @router.post("", response_model=Document, status_code=201)
 def create_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require_doc_edit(user["rights"], body.doc_type)
+    rights.require_scope(conn, user["scope"], body.organization_id, body.warehouse_id)
     if body.post:
         rights.require(user["rights"], f"{body.doc_type}.post")
     doc_id = docs.create_document(conn, body.doc_type, None, body.doc_date,
@@ -83,6 +90,7 @@ def create_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(curre
 def calculate_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(current_user)):
     """Суммы и НДС без записи документа — для показа итогов в форме."""
     rights.require_doc_edit(user["rights"], body.doc_type)
+    rights.require_scope(conn, user["scope"], body.organization_id, body.warehouse_id)
     return rights.hide_document(_names(conn, docs.preview(conn, body.doc_type, body.doc_date, body.warehouse_id, _lines(body.lines),
                                      organization_id=body.organization_id, counterparty_id=body.counterparty_id,
                                      currency_id=body.currency_id, prices_include_vat=body.prices_include_vat)), user["rights"])
@@ -90,14 +98,15 @@ def calculate_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(cu
 
 @router.get("/{doc_id}", response_model=Document)
 def get_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
-    rights.require(user["rights"], f"{_doc_type(conn, doc_id)}.view")
+    rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.view")
     return _full(conn, doc_id, user)
 
 
 @router.put("/{doc_id}", response_model=Document)
 def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn), user=Depends(current_user)):
-    doc_type = _doc_type(conn, doc_id)
+    doc_type = _doc_type(conn, doc_id, user)
     rights.require_doc_edit(user["rights"], doc_type)
+    rights.require_scope(conn, user["scope"], warehouse_id=body.warehouse_id)
     if docs.get_document(conn, doc_id)["posted"]:  # запись проведённого — перепроведение
         rights.require(user["rights"], f"{doc_type}.post")
     extra = {f: getattr(body, f) for f in ("counterparty_id", "currency_id", "prices_include_vat",
@@ -111,21 +120,25 @@ def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn), u
 
 @router.post("/{doc_id}/post", response_model=Document)
 def post_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
-    rights.require(user["rights"], f"{_doc_type(conn, doc_id)}.post")
+    rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
     docs.post(conn, doc_id)
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/unpost", response_model=Document)
 def unpost_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
-    rights.require(user["rights"], f"{_doc_type(conn, doc_id)}.post")
+    rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
     docs.unpost(conn, doc_id)
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/move", response_model=Document)
 def move_document(doc_id: int, body: MoveIn, conn=Depends(get_conn), user=Depends(current_user)):
-    # Порядок в дне меняет результат проведения — нужно право проводить.
-    rights.require(user["rights"], f"{_doc_type(conn, doc_id)}.post")
+    # Порядок в дне меняет результат проведения — нужно право проводить. В дне могут быть
+    # документы чужих организаций и складов, поэтому переставлять может только тот, кто видит все.
+    rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
+    if not rights.unrestricted(user["scope"]):
+        raise rights.RightsError("Переставлять документы в дне может только пользователь с доступом ко всем "
+                                 "организациям и складам: в дне могут быть документы, которые вам не видны")
     docs.move_in_day(conn, doc_id, body.position)
     return _full(conn, doc_id, user)

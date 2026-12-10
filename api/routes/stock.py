@@ -17,6 +17,10 @@ router = APIRouter(prefix="/stock", tags=["Остатки товаров"])
 _TURNOVER_SUMS = ("opening_amount", "receipt_amount", "expense_amount", "closing_amount")
 
 
+def _scoped(rows, user):
+    return [r for r in rows if rights.in_scope(user["scope"], r["organization_id"], r["warehouse_id"])]
+
+
 def _named(conn, rows):
     names = catalogs.names(conn)
     org_names = {o["id"]: o["name"] for o in orgs.list_organizations(conn)}
@@ -34,7 +38,7 @@ def balances(on: date | None = None, boundary: Literal["start", "end"] = "end",
     """Остатки на дату: boundary=end — на конец дня (по умолчанию), start — на начало дня.
     Стоимость остатка — себестоимость: без права её видеть поле пустое."""
     rights.require(user["rights"], "stock.view")
-    return rights.hide_stock(_named(conn, reg.balances(conn, on, boundary, warehouse_id, product_id, organization_id)),
+    return rights.hide_stock(_named(conn, _scoped(reg.balances(conn, on, boundary, warehouse_id, product_id, organization_id), user)),
                              user["rights"], ("amount",))
 
 
@@ -43,7 +47,7 @@ def turnovers(start: date, end: date, warehouse_id: int | None = None,
               product_id: int | None = None, organization_id: int | None = None,
               conn=Depends(get_conn), user=Depends(current_user)):
     rights.require(user["rights"], "stock.view")
-    return rights.hide_stock(_named(conn, reg.turnovers(conn, start, end, warehouse_id, product_id, organization_id)),
+    return rights.hide_stock(_named(conn, _scoped(reg.turnovers(conn, start, end, warehouse_id, product_id, organization_id), user)),
                              user["rights"], _TURNOVER_SUMS)
 
 
@@ -56,7 +60,7 @@ def retail_balances(on: date | None = None, organization_id: int | None = None,
     rights.require(user["rights"], "special.see_cost")
     names = catalogs.names(conn)
     org_names = {o["id"]: o["name"] for o in orgs.list_organizations(conn)}
-    rows = reg.retail_balances(conn, on, organization_id, warehouse_id)
+    rows = _scoped(reg.retail_balances(conn, on, organization_id, warehouse_id), user)
     for r in rows:
         r["organization"] = org_names[r["organization_id"]]
         r["warehouse"] = names["warehouse"][r["warehouse_id"]]

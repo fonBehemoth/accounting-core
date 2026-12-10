@@ -67,9 +67,10 @@ def list_marked(conn) -> list[dict]:
     """Все помеченные на удаление объекты: сначала документы, затем справочники.
     У документов есть doc_type — для проверки прав по виду документа."""
     result = [
-        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r), "doc_type": r["doc_type"]}
+        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r), "doc_type": r["doc_type"],
+         "organization_id": r["organization_id"], "warehouse_id": r["warehouse_id"]}
         for r in conn.execute(
-            "SELECT id, doc_type, number, doc_day FROM document WHERE deletion_mark "
+            "SELECT id, doc_type, number, doc_day, organization_id, warehouse_id FROM document WHERE deletion_mark "
             "ORDER BY doc_day, day_order").fetchall()
     ]
     for kind, (table, title, field) in CATALOGS.items():

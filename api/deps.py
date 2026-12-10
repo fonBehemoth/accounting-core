@@ -29,6 +29,7 @@ def current_user(request: Request, conn=Depends(get_conn)) -> dict:
         raise HTTPException(status_code=403, detail={
             "error": "must_change_password", "message": "Смените пароль, выданный администратором"})
     user["rights"] = rights.effective_rights(conn, user["id"])
+    user["scope"] = rights.user_scope(conn, user["id"])
     request.state.user = user
     return user
 

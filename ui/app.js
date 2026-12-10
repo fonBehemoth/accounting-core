@@ -431,7 +431,8 @@ async function documentsScreen(params) {
       lastDay = d.doc_day;
     }
     // Перестановка — когда видны все виды документов дня (иначе номера в дне не сойдутся) и есть право проводить.
-    const moveBtns = type.value || !Object.keys(TYPES).every(t => can(`${t}.view`)) || !can(`${d.doc_type}.post`) ? [] : [
+    const restricted = currentUser.organizations.length || currentUser.warehouses.length;
+    const moveBtns = type.value || restricted || !Object.keys(TYPES).every(t => can(`${t}.view`)) || !can(`${d.doc_type}.post`) ? [] : [
       h("button", { title: "Выше в дне", disabled: d.day_order === 1,
         onclick: action(() => api("POST", `/api/documents/${d.id}/move`, { position: d.day_order - 1 })) }, "↑"),
       h("button", { title: "Ниже в дне", disabled: d.day_order === dayCount[d.doc_day],
@@ -958,6 +959,9 @@ async function usersScreen() {
     return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login), h("td", {}, n),
       h("td", {}, u.roles.map(id => roleName[id]).join(", ") || h("span", { class: "muted" }, "нет ролей — ничего не может"),
         exceptions ? h("div", { class: "muted" }, `личных исключений: ${exceptions}`) : "",
+        u.organizations.length || u.warehouses.length ? h("div", { class: "muted" },
+          "доступ ограничен: " + [u.organizations.length ? `организаций ${u.organizations.length}` : "",
+            u.warehouses.length ? `складов ${u.warehouses.length}` : ""].filter(Boolean).join(", ")) : "",
         h("div", {}, h("a", { href: `#/user-rights/${u.id}` }, edit ? "Роли и права…" : "Права…"))),
       h("td", {}, h("label", { class: "inline" }, b, "заблокирован")),
       h("td", { class: "muted" }, fmtTime(u.last_login),
@@ -996,8 +1000,14 @@ function rightsTable(all, cell) {
 }
 
 async function userRightsScreen(userId) {
-  const [items, roles, all] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles"), api("GET", "/api/rights")]);
+  const [items, roles, all, orgs, whs] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles"),
+    api("GET", "/api/rights"), api("GET", "/api/organizations"), api("GET", "/api/warehouses")]);
   const u = items.find(x => x.id === userId);
+  // Доступ по организациям и складам: ничего не отмечено — доступны все.
+  const scopeBoxes = (list, chosen) => list.map(x => h("label", { class: "inline" },
+    h("input", { type: "checkbox", value: x.id, checked: chosen.includes(x.id), disabled: !can("users.edit") }), x.name));
+  const orgBoxes = scopeBoxes(orgs, u.organizations), whBoxes = scopeBoxes(whs, u.warehouses);
+  const picked = boxes => boxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
   const edit = can("users.edit");
   const roleBoxes = roles.map(r => h("label", { class: "inline" },
     h("input", { type: "checkbox", value: r.id, checked: u.roles.includes(r.id), disabled: !edit }), r.name));
@@ -1028,7 +1038,8 @@ async function userRightsScreen(userId) {
   roleBoxes.forEach(l => l.firstChild.addEventListener("change", () => cell.painters.forEach(p => p())));
   const save = () => guarded(async () => {
     const ids = roleBoxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
-    await api("PUT", `/api/users/${u.id}/access`, { roles: ids, overrides });
+    await api("PUT", `/api/users/${u.id}/access`, { roles: ids, overrides,
+      organizations: picked(orgBoxes), warehouses: picked(whBoxes) });
     location.hash = "#/users";
   });
   app.replaceChildren(
@@ -1038,6 +1049,11 @@ async function userRightsScreen(userId) {
       "Без права видеть суммы не видна и себестоимость, а документы с ценами нельзя изменять."),
     h("div", { class: "roles-pick" }, roleBoxes),
     rightsTable(all, cell),
+    h("h2", {}, "Доступ по организациям и складам"),
+    h("p", { class: "muted" }, "Ничего не отмечено — доступны все. Если отмечено, пользователь видит и меняет документы, " +
+      "остатки и обороты только этих организаций и складов. Новая организация или склад у такого пользователя сами не появятся."),
+    h("div", { class: "toolbar" }, field("Организации", h("div", { class: "roles-pick" }, orgBoxes)),
+      field("Склады", h("div", { class: "roles-pick" }, whBoxes))),
     h("div", { class: "toolbar" }, edit ? h("button", { class: "primary", onclick: save }, "Сохранить") : "",
       h("button", { onclick: () => location.hash = "#/users" }, "Назад")));
 }

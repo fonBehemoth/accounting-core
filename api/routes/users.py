@@ -28,9 +28,12 @@ def update_user(user_id: int, body: UserUpdate, conn=Depends(get_conn)):
 
 @router.put("/users/{user_id}/access", response_model=User, dependencies=[need("users.edit")])
 def set_access(user_id: int, body: UserAccess, conn=Depends(get_conn)):
-    """Роли и личные исключения пользователя (переданное заменяется целиком)."""
+    """Роли, личные исключения, доступные организации и склады (переданное заменяется целиком;
+    пустой список организаций или складов — все)."""
     users.get_user(conn, user_id)
-    rights.set_user_access(conn, user_id, roles=body.roles, overrides=body.overrides)
+    with conn.transaction():
+        rights.set_user_access(conn, user_id, roles=body.roles, overrides=body.overrides)
+        rights.set_user_scope(conn, user_id, organizations=body.organizations, warehouses=body.warehouses)
     return users.get_user(conn, user_id)
 
 

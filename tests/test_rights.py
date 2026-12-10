@@ -151,3 +151,29 @@ def test_admin_without_accounting_rights_cannot_post(world):
     r = admin.post(f"/api/documents/{world['sale']['id']}/unpost")
     assert r.status_code == 403 and "Проводить — Реализация товаров" in r.json()["message"]
     assert admin.get("/api/users").status_code == 200
+
+
+def test_access_limited_to_organization_and_warehouse(world):
+    admin = world["admin"]
+    other_org = admin.post("/api/organizations", json={"name": "Dubois Trade"}).json()["id"]
+    wh2 = admin.post("/api/warehouses", json={"code": "WH-02", "name": "Branch"}).json()["id"]
+    body = world["body"]("receipt", 3, "5")
+    body.update(organization_id=other_org, warehouse_id=wh2)
+    foreign = admin.post("/api/documents", json=body).json()
+    c = world["login"]("accountant")
+    me = c.get("/api/auth/state").json()["user"]
+    keller = world["receipt"]["organization_id"]
+    r = admin.put(f"/api/users/{me['id']}/access", json={"organizations": [keller], "warehouses": [world["receipt"]["warehouse_id"]]})
+    assert r.json()["organizations"] == [keller]
+    assert [o["id"] for o in c.get("/api/organizations").json()] == [keller]
+    assert [w["id"] for w in c.get("/api/warehouses").json()] == [world["receipt"]["warehouse_id"]]
+    listed = {d["id"] for d in c.get("/api/documents?start=2026-12-01&end=2026-12-31").json()}
+    assert foreign["id"] not in listed and world["receipt"]["id"] in listed
+    denied = c.get(f"/api/documents/{foreign['id']}")
+    assert denied.status_code == 403 and "Нет доступа к организации «Dubois Trade»" in denied.json()["message"]
+    assert c.post("/api/documents", json=body).status_code == 403
+    assert {b["organization_id"] for b in c.get("/api/stock/balances").json()} == {keller}
+    moved = c.post(f"/api/documents/{world['receipt']['id']}/move", json={"position": 1})
+    assert moved.status_code == 403 and "ко всем организациям" in moved.json()["message"]
+    admin.put(f"/api/users/{me['id']}/access", json={"organizations": [], "warehouses": []})  # снова все
+    assert c.get(f"/api/documents/{foreign['id']}").status_code == 200

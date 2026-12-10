@@ -25,7 +25,10 @@ def set_mark(collection: Literal["documents", "organizations", "counterparties",
     Проведённый документ при пометке распроводится (с проверкой остатков).
     """
     kind = _KINDS[collection]
-    section = docs.get_document(conn, object_id)["doc_type"] if kind == "document" else rights.MARK_SECTIONS[kind]
+    if kind == "document":
+        doc = docs.get_document(conn, object_id)
+        rights.require_scope(conn, user["scope"], doc["organization_id"], doc["warehouse_id"])
+    section = doc["doc_type"] if kind == "document" else rights.MARK_SECTIONS[kind]
     rights.require(user["rights"], f"{section}.mark")
     deletion.set_mark(conn, kind, object_id, body.mark)
 
@@ -33,7 +36,7 @@ def set_mark(collection: Literal["documents", "organizations", "counterparties",
 @router.get("/deletion/marked", response_model=list[MarkedObject])
 def list_marked(conn=Depends(get_conn), user=Depends(current_user)):
     """Помеченные на удаление объекты разделов, которые пользователь может смотреть."""
-    return [o for o in deletion.list_marked(conn) if f"{rights.object_section(o)}.view" in user["rights"]]
+    return [o for o in deletion.list_marked(conn) if _allowed(o, user, "view")]
 
 
 @router.post("/deletion/delete-marked", response_model=DeletionResult)
@@ -44,4 +47,11 @@ def delete_marked(conn=Depends(get_conn), user=Depends(current_user)):
         raise rights.RightsError("Нет права удалять помеченные объекты ни в одном разделе. "
                                  "Обратитесь к администратору")
     return deletion.delete_marked(
-        conn, allowed=lambda o: f"{rights.object_section(o)}.delete" in user["rights"])
+        conn, allowed=lambda o: _allowed(o, user, "delete"))
+
+
+def _allowed(obj: dict, user: dict, action: str) -> bool:
+    """Право на раздел объекта и, у документа, доступ к его организации и складу."""
+    return (f"{rights.object_section(obj)}.{action}" in user["rights"]
+            and (obj["kind"] != "document"
+                 or rights.in_scope(user["scope"], obj["organization_id"], obj["warehouse_id"])))
