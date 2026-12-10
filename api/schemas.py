@@ -84,6 +84,11 @@ class Organization(BaseModel):
     vat_payer: bool
     cost_method: str  # average — средневзвешенная, fifo — ФИФО, retail — по цене продажи
     deletion_mark: bool
+    closed_until: date | None = None  # дата запрета изменения
+
+
+class ClosedUntilIn(BaseModel):
+    closed_until: date | None  # None — снять запрет
 
 
 class CounterpartyIn(BaseModel):
@@ -355,6 +360,8 @@ class User(BaseModel):
     last_login: datetime | None = None
     roles: list[int]
     overrides: dict[str, bool]  # личные исключения: право -> разрешить (true) / запретить (false)
+    organizations: list[int]  # доступные организации; пусто — все
+    warehouses: list[int]  # доступные склады; пусто — все
 
 
 class CurrentUser(User):
@@ -376,6 +383,8 @@ class UserUpdate(BaseModel):
 class UserAccess(BaseModel):
     roles: list[int] | None = None
     overrides: dict[str, bool] | None = None
+    organizations: list[int] | None = None  # [] — все
+    warehouses: list[int] | None = None  # [] — все
 
 
 class Right(BaseModel):

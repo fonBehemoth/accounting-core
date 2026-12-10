@@ -318,3 +318,51 @@ MARK_SECTIONS = {"organization": "organizations", "counterparty": "counterpartie
 def object_section(obj: dict) -> str:
     """Раздел прав объекта из списка помеченных (у документа — его вид)."""
     return obj["doc_type"] if obj["kind"] == "document" else MARK_SECTIONS[obj["kind"]]
+
+
+# ---------- Доступ по организациям и складам ----------
+# Пустой список — доступны все (по умолчанию, Андрей 10.12.2026). Новая организация или склад
+# у пользователя с ограничением сами не появляются: их добавляет администратор.
+
+def user_scope(conn, user_id: int) -> dict:
+    orgs = {r["organization_id"] for r in conn.execute(
+        "SELECT organization_id FROM user_organization WHERE user_id = %s", (user_id,)).fetchall()}
+    whs = {r["warehouse_id"] for r in conn.execute(
+        "SELECT warehouse_id FROM user_warehouse WHERE user_id = %s", (user_id,)).fetchall()}
+    return {"organizations": orgs or None, "warehouses": whs or None}
+
+
+def set_user_scope(conn, user_id: int, *, organizations: list[int] | None = None,
+                   warehouses: list[int] | None = None) -> None:
+    """Заменяет списки доступных организаций и складов (пустой список — все)."""
+    with conn.transaction():
+        if organizations is not None:
+            conn.execute("DELETE FROM user_organization WHERE user_id = %s", (user_id,))
+            for oid in sorted(set(organizations)):
+                conn.execute("INSERT INTO user_organization (user_id, organization_id) VALUES (%s, %s)", (user_id, oid))
+        if warehouses is not None:
+            conn.execute("DELETE FROM user_warehouse WHERE user_id = %s", (user_id,))
+            for wid in sorted(set(warehouses)):
+                conn.execute("INSERT INTO user_warehouse (user_id, warehouse_id) VALUES (%s, %s)", (user_id, wid))
+
+
+def in_scope(scope: dict, organization_id: int | None = None, warehouse_id: int | None = None) -> bool:
+    orgs, whs = scope["organizations"], scope["warehouses"]
+    return ((orgs is None or organization_id is None or organization_id in orgs)
+            and (whs is None or warehouse_id is None or warehouse_id in whs))
+
+
+def require_scope(conn, scope: dict, organization_id: int | None = None, warehouse_id: int | None = None) -> None:
+    orgs, whs = scope["organizations"], scope["warehouses"]
+    if orgs is not None and organization_id is not None and organization_id not in orgs:
+        name = conn.execute("SELECT name FROM catalog_organization WHERE id = %s", (organization_id,)).fetchone()
+        raise RightsError(f"Нет доступа к организации «{name['name'] if name else organization_id}». "
+                          "Обратитесь к администратору")
+    if whs is not None and warehouse_id is not None and warehouse_id not in whs:
+        name = conn.execute("SELECT name FROM catalog_warehouse WHERE id = %s", (warehouse_id,)).fetchone()
+        raise RightsError(f"Нет доступа к складу «{name['name'] if name else warehouse_id}». "
+                          "Обратитесь к администратору")
+
+
+def unrestricted(scope: dict) -> bool:
+    return scope["organizations"] is None and scope["warehouses"] is None

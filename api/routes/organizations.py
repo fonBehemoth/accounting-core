@@ -2,15 +2,17 @@ from fastapi import APIRouter, Depends
 
 from core import organizations as orgs
 
-from ..deps import get_conn, need
-from ..schemas import Organization, OrganizationIn, PrefixSuggestion
+from ..deps import current_user, get_conn, need
+from ..schemas import ClosedUntilIn, Organization, OrganizationIn, PrefixSuggestion
 
 router = APIRouter(prefix="/organizations", tags=["Организации"])
 
 
 @router.get("", response_model=list[Organization], dependencies=[need("organizations.view")])
-def list_organizations(conn=Depends(get_conn)):
-    return orgs.list_organizations(conn)
+def list_organizations(conn=Depends(get_conn), user=Depends(current_user)):
+    """Только организации, к которым у пользователя есть доступ."""
+    allowed = user["scope"]["organizations"]
+    return [o for o in orgs.list_organizations(conn) if allowed is None or o["id"] in allowed]
 
 
 @router.get("/suggest-prefix", response_model=PrefixSuggestion, dependencies=[need("organizations.view")])
@@ -39,4 +41,15 @@ def update_organization(organization_id: int, body: OrganizationIn, conn=Depends
             orgs.set_vat_payer(conn, organization_id, body.vat_payer)
         if body.cost_method is not None:
             orgs.set_cost_method(conn, organization_id, body.cost_method)
+    return orgs.get_organization(conn, organization_id)
+
+
+@router.put("/{organization_id}/closed-until", response_model=Organization,
+            dependencies=[need("organizations.edit"), need("special.closed_period")])
+def set_closed_until(organization_id: int, body: ClosedUntilIn, conn=Depends(get_conn),
+                     user=Depends(current_user)):
+    """Дата запрета изменения. Ставит и снимает тот, у кого есть право «Изменение в закрытом периоде»."""
+    from core import rights
+    rights.require_scope(conn, user["scope"], organization_id)
+    orgs.set_closed_until(conn, organization_id, body.closed_until)
     return orgs.get_organization(conn, organization_id)

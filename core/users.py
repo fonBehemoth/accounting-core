@@ -78,6 +78,9 @@ _FIELDS = "id, login, full_name, blocked, must_change_password, created_at, last
 def _with_access(conn, row: dict) -> dict:
     row["roles"] = rights_.user_roles(conn, row["id"])
     row["overrides"] = rights_.user_overrides(conn, row["id"])
+    scope = rights_.user_scope(conn, row["id"])
+    row["organizations"] = sorted(scope["organizations"] or [])
+    row["warehouses"] = sorted(scope["warehouses"] or [])
     return row
 
 

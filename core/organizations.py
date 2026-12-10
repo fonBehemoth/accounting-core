@@ -107,7 +107,7 @@ def list_organizations(conn) -> list[dict]:
     return conn.execute(_SELECT + " ORDER BY o.name").fetchall()
 
 
-_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.cost_method, o.deletion_mark, "
+_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.cost_method, o.deletion_mark, o.closed_until, "
            "EXISTS (SELECT 1 FROM document d WHERE d.organization_id = o.id) AS has_documents "
            "FROM catalog_organization o")
 
@@ -133,6 +133,15 @@ def set_vat_payer(conn, organization_id: int, vat_payer: bool) -> None:
     Действует на документы, которые записываются после изменения."""
     if conn.execute("UPDATE catalog_organization SET vat_payer = %s WHERE id = %s",
                     (bool(vat_payer), organization_id)).rowcount == 0:
+        raise OrganizationError(f"Организация {organization_id} не найдена")
+
+
+def set_closed_until(conn, organization_id: int, closed_until) -> None:
+    """Дата запрета изменения организации (None — снять запрет). Документы по эту дату
+    включительно создаются, меняются, проводятся и удаляются только с правом
+    «Изменение в закрытом периоде» (проверка — core/documents.py)."""
+    if conn.execute("UPDATE catalog_organization SET closed_until = %s WHERE id = %s",
+                    (closed_until, organization_id)).rowcount == 0:
         raise OrganizationError(f"Организация {organization_id} не найдена")
 
 

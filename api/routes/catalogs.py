@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 
 from core import catalogs, prices
 
-from ..deps import get_conn, need
+from ..deps import current_user, get_conn, need
 from ..schemas import Product, ProductIn, Warehouse, WarehouseIn
 
 router = APIRouter(tags=["Справочники"])
@@ -31,8 +31,10 @@ def update_product(product_id: int, item: ProductIn, conn=Depends(get_conn)):
 
 
 @router.get("/warehouses", response_model=list[Warehouse], dependencies=[need("warehouses.view")])
-def list_warehouses(conn=Depends(get_conn)):
-    return catalogs.list_warehouses(conn)
+def list_warehouses(conn=Depends(get_conn), user=Depends(current_user)):
+    """Только склады, к которым у пользователя есть доступ."""
+    allowed = user["scope"]["warehouses"]
+    return [w for w in catalogs.list_warehouses(conn) if allowed is None or w["id"] in allowed]
 
 
 @router.post("/warehouses", response_model=Warehouse, status_code=201, dependencies=[need("warehouses.edit")])

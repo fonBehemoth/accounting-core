@@ -44,10 +44,10 @@ class DeletionError(AccountingError):
     """Ошибка пометки или удаления."""
 
 
-def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
+def set_mark(conn, kind: str, object_id: int, mark: bool, allow_closed: bool = False) -> None:
     """Пометить объект на удаление (mark=True) или снять пометку (mark=False)."""
     if kind == "document":
-        documents.set_deletion_mark(conn, object_id, mark)
+        documents.set_deletion_mark(conn, object_id, mark, allow_closed)
         return
     if kind not in CATALOGS:
         raise DeletionError(f"Неизвестный вид объекта: {kind}")
@@ -67,9 +67,10 @@ def list_marked(conn) -> list[dict]:
     """Все помеченные на удаление объекты: сначала документы, затем справочники.
     У документов есть doc_type — для проверки прав по виду документа."""
     result = [
-        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r), "doc_type": r["doc_type"]}
+        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r), "doc_type": r["doc_type"],
+         "organization_id": r["organization_id"], "warehouse_id": r["warehouse_id"]}
         for r in conn.execute(
-            "SELECT id, doc_type, number, doc_day FROM document WHERE deletion_mark "
+            "SELECT id, doc_type, number, doc_day, organization_id, warehouse_id FROM document WHERE deletion_mark "
             "ORDER BY doc_day, day_order").fetchall()
     ]
     for kind, (table, title, field) in CATALOGS.items():
@@ -80,7 +81,7 @@ def list_marked(conn) -> list[dict]:
     return result
 
 
-def delete_marked(conn, allowed=None) -> dict:
+def delete_marked(conn, allowed=None, allow_closed: bool = False) -> dict:
     """Удаляет помеченные объекты, на которые нет ссылок.
 
     allowed(obj) -> bool — какие объекты пользователь вправе удалять (по умолчанию все);
@@ -93,7 +94,10 @@ def delete_marked(conn, allowed=None) -> dict:
             continue
         if obj["kind"] == "document":
             try:
-                documents.delete_marked_document(conn, obj["id"])
+                documents.delete_marked_document(conn, obj["id"], allow_closed)
+            except documents.ClosedPeriodError as e:
+                kept.append({**obj, "reason": str(e)})
+                continue
             except documents.DocumentError:
                 continue  # пометку успели снять или документ уже удалён
             deleted.append(obj)

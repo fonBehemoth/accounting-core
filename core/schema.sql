@@ -72,7 +72,10 @@ CREATE TABLE catalog_organization (
     -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО,
     -- retail — по цене продажи (розница: товар учитывается в ценах продажи, наценка отдельно).
     cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo', 'retail')),
-    deletion_mark boolean NOT NULL DEFAULT false
+    deletion_mark boolean NOT NULL DEFAULT false,
+    -- Дата запрета изменения: документы по эту дату включительно меняются только с правом
+    -- «Изменение в закрытом периоде». NULL — период не закрыт.
+    closed_until date
 );
 
 -- Справочник «Контрагенты»: поставщики и покупатели (один справочник для всех ролей).
@@ -288,4 +291,16 @@ CREATE TABLE user_right (
     right_code varchar(50) NOT NULL,
     allowed    boolean NOT NULL,  -- true — разрешить сверх ролей, false — запретить
     PRIMARY KEY (user_id, right_code)
+);
+
+-- Доступ пользователя по организациям и складам. Нет строк — доступны все (по умолчанию).
+CREATE TABLE user_organization (
+    user_id         bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    organization_id bigint NOT NULL REFERENCES catalog_organization(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, organization_id)
+);
+CREATE TABLE user_warehouse (
+    user_id      bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    warehouse_id bigint NOT NULL REFERENCES catalog_warehouse(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, warehouse_id)
 );
