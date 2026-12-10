@@ -21,11 +21,18 @@ def suggest_prefix(name: str, exclude_id: int | None = None, conn=Depends(get_co
 
 @router.post("", response_model=Organization, status_code=201)
 def create_organization(body: OrganizationIn, conn=Depends(get_conn)):
-    return orgs.get_organization(conn, orgs.create_organization(conn, body.name, body.prefix))
+    with conn.transaction():
+        org_id = orgs.create_organization(conn, body.name, body.prefix)
+        if body.vat_payer is not None:
+            orgs.set_vat_payer(conn, org_id, body.vat_payer)
+    return orgs.get_organization(conn, org_id)
 
 
 @router.put("/{organization_id}", response_model=Organization)
 def update_organization(organization_id: int, body: OrganizationIn, conn=Depends(get_conn)):
     current = orgs.get_organization(conn, organization_id)
-    orgs.update_organization(conn, organization_id, body.name, body.prefix or current["prefix"])
+    with conn.transaction():
+        orgs.update_organization(conn, organization_id, body.name, body.prefix or current["prefix"])
+        if body.vat_payer is not None:
+            orgs.set_vat_payer(conn, organization_id, body.vat_payer)
     return orgs.get_organization(conn, organization_id)

@@ -7,7 +7,7 @@
    не ссылается. Сначала удаляются документы, затем элементы справочников. Что удалить
    нельзя — остаётся с пометкой, а в отчёте сказано почему.
 """
-from . import currencies, documents
+from . import currencies, documents, vat
 from .errors import AccountingError
 
 # вид объекта -> (таблица, название вида, поле с наименованием)
@@ -17,6 +17,7 @@ CATALOGS = {
     "warehouse": ("catalog_warehouse", "Склад", "name"),
     "product": ("catalog_product", "Товар", "name"),
     "currency": ("catalog_currency", "Валюта", "name"),
+    "vat_rate": ("catalog_vat_rate", "Ставка НДС", "name"),
 }
 KINDS = set(CATALOGS) | {"document"}
 
@@ -26,6 +27,12 @@ _REFERENCES = {
     "counterparty": "SELECT d.id FROM document d WHERE d.counterparty_id = %s",
     "warehouse": "SELECT d.id FROM document d WHERE d.warehouse_id = %s",
     "product": "SELECT DISTINCT l.document_id AS id FROM document_line l WHERE l.product_id = %s",
+    "currency": "SELECT d.id FROM document d WHERE d.currency_id = %s",
+    "vat_rate": "SELECT DISTINCT l.document_id AS id FROM document_line l WHERE l.vat_rate_id = %s",
+}
+# Ссылки из других справочников: вид -> (запрос наименований, как назвать в причине).
+_CATALOG_REFERENCES = {
+    "vat_rate": ("SELECT name FROM catalog_product WHERE vat_rate_id = %s ORDER BY name", "указана в товарах"),
 }
 
 _TOTALS_COLUMN = {"organization": "organization_id", "warehouse": "warehouse_id", "product": "product_id"}
@@ -45,6 +52,8 @@ def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
     table, title, _ = CATALOGS[kind]
     if kind == "currency" and mark and currencies.get_currency(conn, object_id)["is_base"]:
         raise DeletionError("Основную валюту нельзя пометить на удаление")
+    if kind == "vat_rate" and mark and vat.get_rate(conn, object_id)["is_default"]:
+        raise DeletionError("Ставку НДС по умолчанию нельзя пометить на удаление — сначала назначьте другую")
     cur = conn.execute(f"UPDATE {table} SET deletion_mark = %s WHERE id = %s", (mark, object_id))
     if cur.rowcount == 0:
         raise DeletionError(f"{title} {object_id} не найден(а)")
@@ -92,6 +101,13 @@ def delete_marked(conn) -> dict:
             if refs:
                 kept.append({**obj, "reason": _references_text(conn, [r["id"] for r in refs])})
                 continue
+            if obj["kind"] in _CATALOG_REFERENCES:
+                query, text = _CATALOG_REFERENCES[obj["kind"]]
+                names = [r["name"] for r in conn.execute(query + " LIMIT 4", (obj["id"],)).fetchall()]
+                if names:
+                    more = " и другие" if len(names) > 3 else ""
+                    kept.append({**obj, "reason": f"{text}: " + "; ".join(names[:3]) + more})
+                    continue
             # Без документов движений нет, в итогах регистра остались только нулевые строки.
             if obj["kind"] in _TOTALS_COLUMN:
                 conn.execute(f"DELETE FROM reg_stock_totals WHERE {_TOTALS_COLUMN[obj['kind']]} = %s",

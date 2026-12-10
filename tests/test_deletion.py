@@ -13,7 +13,7 @@ from tests.conftest import d, day
 
 
 def receipt(conn, data, dd, qty, post=True, product="coffee"):
-    return docs.create_document(conn, RECEIPT, None, d(dd), data["main"], [Line(data[product], qty)], post=post)
+    return docs.create_document(conn, RECEIPT, None, d(dd), data["main"], [Line(data[product], qty, 10)], post=post)
 
 
 def issue(conn, data, dd, qty, post=True):
@@ -99,7 +99,7 @@ def test_marked_catalog_items_cannot_be_chosen(conn, data):
                              counterparty_id=sup)
     doc = receipt(conn, data, 1, 1)
     with pytest.raises(DocumentError, match="Green tea"):
-        docs.update_document(conn, doc, lines=[Line(data["tea"], 1)])
+        docs.update_document(conn, doc, lines=[Line(data["tea"], 1, 10)])
     with pytest.raises(DocumentError, match="Склад"):
         docs.update_document(conn, doc, warehouse_id=data["branch"])
 
@@ -118,7 +118,7 @@ def test_marked_organization_cannot_be_chosen(conn, data):
 def test_document_with_item_marked_later_still_works(conn, data):
     doc = receipt(conn, data, 1, 10, product="tea")
     deletion.set_mark(conn, "product", data["tea"], True)
-    docs.update_document(conn, doc, lines=[Line(data["tea"], 12)])  # уже выбранный товар остаётся
+    docs.update_document(conn, doc, lines=[Line(data["tea"], 12, 10)])  # уже выбранный товар остаётся
     docs.post(conn, doc)
     assert reg.balance(conn, data["main"], data["tea"]) == 12
 

@@ -93,10 +93,10 @@ def test_counterparty_required_in_purchase_and_sale(conn, data):
     for kind in (PURCHASE, SALE):
         with pytest.raises(DocumentError, match="обязателен"):
             docs.create_document(conn, kind, None, d(1), data["main"], [Line(data["coffee"], 1)])
-    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5)],
+    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5, 10)],
                                post=True, counterparty_id=sup)
     assert docs.get_document(conn, doc)["number"] == "КЛ-ПН-000001"
-    sale = docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 2)],
+    sale = docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 2, 10)],
                                 post=True, counterparty_id=sup)
     assert docs.get_document(conn, sale)["number"] == "КЛ-ВН-000001"
     with pytest.raises(DocumentError, match="обязателен"):
@@ -114,9 +114,9 @@ def test_counterparty_not_allowed_in_stock_in_and_write_off(conn, data):
 def test_counterparty_can_change_in_posted_document(conn, data):
     a = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
     b = cps.create_counterparty(conn, "Keller Import", "00032129")
-    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 1)],
+    doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 1, 10)],
                                post=True, counterparty_id=a)
-    docs.update_document(conn, doc, lines=[Line(data["coffee"], 2)])  # контрагент не меняется
+    docs.update_document(conn, doc, lines=[Line(data["coffee"], 2, 10)])  # контрагент не меняется
     assert docs.get_document(conn, doc)["counterparty_id"] == a
     docs.update_document(conn, doc, counterparty_id=b)
     got = docs.get_document(conn, doc)
@@ -126,9 +126,9 @@ def test_counterparty_can_change_in_posted_document(conn, data):
 def test_purchase_and_sale_move_stock(conn, data):
     sup = cps.create_counterparty(conn, "Dubois Supplies", "14360570")
     from core import register as reg
-    docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5)],
+    docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5, 10)],
                          post=True, counterparty_id=sup)
-    docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 3)],
+    docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 3, 10)],
                          post=True, counterparty_id=sup)
     assert reg.balance(conn, data["main"], data["coffee"]) == 2
 

@@ -36,7 +36,7 @@ def _update(conn, kind: str, item_id: int, code: str, name: str) -> None:
 
 def _list(conn, kind: str) -> list[dict]:
     return conn.execute(
-        f"SELECT id, code, name, deletion_mark FROM {_TABLES[kind]} ORDER BY name, code").fetchall()
+        f"SELECT {_fields(kind)} FROM {_TABLES[kind]} ORDER BY name, code").fetchall()
 
 
 def _clean(code: str, name: str) -> tuple[str, str]:
@@ -77,8 +77,26 @@ def names(conn) -> dict:
 
 def get_item(conn, kind: str, item_id: int) -> dict:
     """Элемент справочника «Товары» (kind='product') или «Склады» (kind='warehouse')."""
-    row = conn.execute(f"SELECT id, code, name, deletion_mark FROM {_TABLES[kind]} WHERE id = %s",
+    row = conn.execute(f"SELECT {_fields(kind)} FROM {_TABLES[kind]} WHERE id = %s",
                        (item_id,)).fetchone()
     if row is None:
         raise CatalogError(f"Элемент {item_id} не найден")
     return row
+
+
+def _fields(kind: str) -> str:
+    return "id, code, name, deletion_mark" + (", vat_rate_id" if kind == "product" else "")
+
+
+def set_product_vat_rate(conn, product_id: int, vat_rate_id: int | None) -> None:
+    """Ставка НДС товара по умолчанию (пусто — общая ставка по умолчанию)."""
+    if vat_rate_id is not None:
+        row = conn.execute("SELECT name, deletion_mark FROM catalog_vat_rate WHERE id = %s",
+                           (vat_rate_id,)).fetchone()
+        if row is None:
+            raise CatalogError(f"Ставка НДС {vat_rate_id} не найдена")
+        if row["deletion_mark"]:
+            raise CatalogError(f"Ставка НДС «{row['name']}» помечена на удаление")
+    if conn.execute("UPDATE catalog_product SET vat_rate_id = %s WHERE id = %s",
+                    (vat_rate_id, product_id)).rowcount == 0:
+        raise CatalogError(f"Элемент {product_id} не найден")

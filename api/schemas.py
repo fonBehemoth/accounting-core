@@ -15,9 +15,18 @@ class CatalogItem(CatalogItemIn):
     deletion_mark: bool
 
 
+class ProductIn(CatalogItemIn):
+    vat_rate_id: int | None = None  # ставка НДС по умолчанию; пусто — общая ставка по умолчанию
+
+
+class Product(CatalogItem):
+    vat_rate_id: int | None
+
+
 class OrganizationIn(BaseModel):
     name: str
     prefix: str | None = None  # пусто — программа подберёт по названию
+    vat_payer: bool | None = None  # не передано — не менять (новая — плательщик)
 
 
 class Organization(BaseModel):
@@ -25,6 +34,7 @@ class Organization(BaseModel):
     name: str
     prefix: str
     has_documents: bool  # есть документы — префикс менять нельзя
+    vat_payer: bool
     deletion_mark: bool
 
 
@@ -33,6 +43,7 @@ class CounterpartyIn(BaseModel):
     country: str | None = None  # страна регистрации (UA, PL, DE...); пусто — страна установки
     code: str | None = None  # Украина: ЄДРПОУ / РНОКПП; иностранец: налоговый номер; обязателен
     confirm_duplicate: bool = False  # пользователь подтвердил: это не дубль
+    prices_include_vat: bool | None = None  # не передано — не менять (новый — цены без НДС)
 
 
 class Counterparty(BaseModel):
@@ -40,6 +51,7 @@ class Counterparty(BaseModel):
     name: str
     country: str
     code: str
+    prices_include_vat: bool
     deletion_mark: bool
 
 
@@ -84,9 +96,31 @@ class PrefixSuggestion(BaseModel):
     prefix: str
 
 
+class VatRateIn(BaseModel):
+    name: str
+    kind: Literal["rate", "exempt", "not_payer"] = "rate"
+    percent: Decimal | None = None
+    active_from: date | None = None
+    active_to: date | None = None
+
+
+class VatRateUpdate(BaseModel):
+    name: str
+    active_from: date | None = None
+    active_to: date | None = None
+
+
+class VatRate(VatRateIn):
+    id: int
+    is_default: bool
+    deletion_mark: bool
+
+
 class LineIn(BaseModel):
     product_id: int
     quantity: Decimal = Field(gt=0, max_digits=15, decimal_places=3)
+    price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)  # в списании — пусто
+    vat_rate_id: int | None = None  # пусто — ставка товара или по умолчанию
 
 
 class DocumentIn(BaseModel):
@@ -97,6 +131,8 @@ class DocumentIn(BaseModel):
     warehouse_id: int
     lines: list[LineIn]
     post: bool = False
+    currency_id: int | None = None  # пусто — основная валюта
+    prices_include_vat: bool | None = None  # пусто — как у контрагента
 
 
 class DocumentUpdate(BaseModel):
@@ -104,6 +140,8 @@ class DocumentUpdate(BaseModel):
     doc_date: datetime | None = None
     warehouse_id: int | None = None
     lines: list[LineIn] | None = None
+    currency_id: int | None = None  # не передано — не менять
+    prices_include_vat: bool | None = None  # не передано — не менять
 
 
 class Line(BaseModel):
@@ -111,10 +149,18 @@ class Line(BaseModel):
     product_id: int
     product: str
     quantity: Decimal
+    price: Decimal | None
+    vat_rate_id: int | None
+    vat_rate: str | None
+    amount: Decimal | None
+    vat_amount: Decimal | None
+    net_amount: Decimal | None
+    net_base: Decimal | None  # без НДС, в основной валюте
+    vat_base: Decimal | None  # НДС в основной валюте
 
 
 class Document(BaseModel):
-    id: int
+    id: int | None  # пусто — расчёт без записи
     doc_type: str
     number: str
     doc_date: datetime
@@ -128,6 +174,13 @@ class Document(BaseModel):
     warehouse: str
     posted: bool
     deletion_mark: bool
+    currency_id: int
+    currency: str
+    currency_rate: Decimal
+    currency_multiplicity: int
+    prices_include_vat: bool
+    amount: Decimal | None
+    vat_amount: Decimal | None
     lines: list[Line]
 
 
@@ -147,6 +200,9 @@ class DocumentListItem(BaseModel):
     posted: bool
     deletion_mark: bool
     quantity: Decimal | None
+    amount: Decimal | None
+    vat_amount: Decimal | None
+    currency: str
 
 
 class MarkIn(BaseModel):
@@ -154,7 +210,7 @@ class MarkIn(BaseModel):
 
 
 class MarkedObject(BaseModel):
-    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency"]
+    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency", "vat_rate"]
     id: int
     title: str  # вид объекта: «Документ», «Товар»...
     name: str

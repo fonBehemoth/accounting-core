@@ -47,6 +47,7 @@ function h(tag, attrs = {}, ...children) {
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + "01";
 const fmtDate = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4);
+const fmtMoney = m => Number(m).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtQty = q => Number(q).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
 const field = (label, input) => h("label", {}, label, input);
 
@@ -74,27 +75,37 @@ const markedSuffix = item => item.deletion_mark ? " — помечен на уд
 
 function catalogScreen(kind, title) {
   return async () => {
-    const items = await api("GET", `/api/${kind}`);
+    const withVat = kind === "products";  // у товара — ставка НДС по умолчанию
+    const [items, rates] = await Promise.all([api("GET", `/api/${kind}`), withVat ? api("GET", "/api/vat-rates") : []]);
+    const def = rates.find(r => r.is_default);
+    const rateSelect = (value) => h("select", {}, h("option", { value: "" }, `по умолчанию (${def ? def.name : "—"})`),
+      selectable(rates, value).map(r => h("option", { value: r.id, selected: r.id === value }, r.name + markedSuffix(r))));
+    const extra = sel => withVat ? { vat_rate_id: sel.value ? Number(sel.value) : null } : {};
     const code = h("input", { placeholder: "Код" });
     const name = h("input", { placeholder: "Наименование", size: 40 });
+    const rate = rateSelect(null);
     const add = () => guarded(async () => {
-      await api("POST", `/api/${kind}`, { code: code.value, name: name.value });
+      await api("POST", `/api/${kind}`, { code: code.value, name: name.value, ...extra(rate) });
       route();
     });
     const rows = items.map(it => {
       const c = h("input", { value: it.code });
       const n = h("input", { value: it.name, size: 40 });
+      const r = rateSelect(it.vat_rate_id);
       const save = () => guarded(async () => {
-        await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value });
+        await api("PUT", `/api/${kind}/${it.id}`, { code: c.value, name: n.value, ...extra(r) });
         route();
       });
       return h("tr", { class: it.deletion_mark ? "marked" : "" }, h("td", {}, c), h("td", {}, n),
+        withVat ? h("td", {}, r) : "",
         h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton(kind, it)));
     });
     app.replaceChildren(
       h("h1", {}, title),
-      h("div", { class: "toolbar" }, code, name, h("button", { class: "primary", onclick: add }, "Добавить")),
-      h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"), h("th", {}, "")), rows),
+      h("div", { class: "toolbar" }, code, name, withVat ? field("Ставка НДС", rate) : "",
+        h("button", { class: "primary", onclick: add }, "Добавить")),
+      h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"),
+        withVat ? h("th", {}, "Ставка НДС") : "", h("th", {}, "")), rows),
     );
   };
 }
@@ -122,11 +133,13 @@ async function organizationsScreen() {
     const n = h("input", { value: o.name, size: 40 });
     const p = h("input", { value: o.prefix, size: 5, maxlength: 3, disabled: o.has_documents,
       title: o.has_documents ? "Есть документы — префикс изменить нельзя" : "" });
+    const payer = h("input", { type: "checkbox", checked: o.vat_payer });
     const save = () => guarded(async () => {
-      await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value });
+      await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value, vat_payer: payer.checked });
       route();
     });
     return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
+      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
@@ -135,7 +148,7 @@ async function organizationsScreen() {
     h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПР-000015). " +
       "Программа предлагает его по названию; после первого документа изменить префикс нельзя."),
     h("div", { class: "toolbar" }, name, prefix, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, ""), h("th", {}, "")), rows),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, ""), h("th", {}, "")), rows),
   );
 }
 
@@ -169,11 +182,14 @@ async function counterpartiesScreen() {
     const n = h("input", { value: c.name, size: 40 });
     const ct = countrySelect(c.country);
     const k = h("input", { value: c.code, size: 16, maxlength: 24 });
+    const incl = h("input", { type: "checkbox", checked: c.prices_include_vat });
     const save = () => guarded(async () => {
       if (await withConfirm(confirm => api("PUT", `/api/counterparties/${c.id}`,
-        { name: n.value, country: ct.value, code: k.value || null, confirm_duplicate: confirm }))) route();
+        { name: n.value, country: ct.value, code: k.value || null, confirm_duplicate: confirm,
+          prices_include_vat: incl.checked }))) route();
     });
     return h("tr", { class: c.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, ct), h("td", {}, k),
+      h("td", {}, h("label", { class: "inline" }, incl, "цены с НДС")),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("counterparties", c)));
   });
   app.replaceChildren(
@@ -182,8 +198,8 @@ async function counterpartiesScreen() {
       "проверяется контрольная цифра; для иностранцев — налоговый номер их страны. Если код уже есть у другого контрагента " +
       "или есть похожее название, программа спросит подтверждение."),
     h("div", { class: "toolbar" }, name, country, code, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Страна"), h("th", {}, "Код"), h("th", {}, "")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Контрагентов нет"))),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Страна"), h("th", {}, "Код"), h("th", {}, "Цены в документах"), h("th", {}, "")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 5, class: "muted" }, "Контрагентов нет"))),
   );
 }
 
@@ -250,6 +266,48 @@ async function currencyRatesScreen(id) {
   );
 }
 
+// ---------- Ставки НДС ----------
+
+const VAT_KINDS = { rate: "Процент", exempt: "Не облагается", not_payer: "Без НДС (не плательщик)" };
+
+async function vatRatesScreen() {
+  const items = await api("GET", "/api/vat-rates");
+  const name = h("input", { placeholder: "Наименование", size: 16 });
+  const kind = h("select", {}, Object.entries(VAT_KINDS).map(([k, v]) => h("option", { value: k }, v)));
+  const percent = h("input", { type: "number", step: "0.01", min: "0", placeholder: "%", size: 6 });
+  const from = h("input", { type: "date" });
+  const to = h("input", { type: "date" });
+  kind.addEventListener("change", () => { percent.disabled = kind.value !== "rate"; if (percent.disabled) percent.value = ""; });
+  const add = () => guarded(async () => {
+    await api("POST", "/api/vat-rates", { name: name.value, kind: kind.value, percent: percent.value || null,
+      active_from: from.value || null, active_to: to.value || null });
+    route();
+  });
+  const rows = items.map(r => {
+    const n = h("input", { value: r.name, size: 16 });
+    const f = h("input", { type: "date", value: r.active_from || "" });
+    const t = h("input", { type: "date", value: r.active_to || "" });
+    const save = () => guarded(async () => {
+      await api("PUT", `/api/vat-rates/${r.id}`, { name: n.value, active_from: f.value || null, active_to: t.value || null });
+      route();
+    });
+    const makeDefault = () => guarded(async () => { await api("POST", `/api/vat-rates/${r.id}/default`); route(); });
+    return h("tr", { class: r.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, VAT_KINDS[r.kind]),
+      h("td", { class: "num" }, r.percent == null ? "" : `${Number(r.percent)}%`), h("td", {}, f), h("td", {}, t),
+      h("td", {}, r.is_default ? h("strong", {}, "по умолчанию") : h("button", { onclick: makeDefault }, "Сделать по умолчанию")),
+      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", r.is_default ? "" : markButton("vat-rates", r)));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Ставки НДС"),
+    h("p", { class: "muted" }, "Ставка по умолчанию подставляется в документ, если у товара не указана своя ставка. " +
+      "Процент ставки после создания не меняется: если закон изменил ставку, укажите старой дату окончания и добавьте новую."),
+    h("div", { class: "toolbar" }, field("Наименование", name), field("Вид", kind), field("Процент", percent),
+      field("Действует с", from), field("по", to), h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Вид"), h("th", { class: "num" }, "Процент"),
+      h("th", {}, "Действует с"), h("th", {}, "по"), h("th", {}, ""), h("th", {}, "")), rows),
+  );
+}
+
 // ---------- Список документов ----------
 
 function statusBadge(d) {
@@ -277,7 +335,7 @@ async function documentsScreen(params) {
   let lastDay = null;
   for (const d of docs) {
     if (d.doc_day !== lastDay) {
-      rows.push(h("tr", { class: "day" }, h("td", { colspan: 10 }, fmtDate(d.doc_day))));
+      rows.push(h("tr", { class: "day" }, h("td", { colspan: 11 }, fmtDate(d.doc_day))));
       lastDay = d.doc_day;
     }
     const moveBtns = type.value ? [] : [
@@ -294,6 +352,7 @@ async function documentsScreen(params) {
       h("td", {}, d.counterparty || ""),
       h("td", {}, d.warehouse),
       h("td", { class: "num" }, fmtQty(d.quantity)),
+      h("td", { class: "num" }, d.amount === null ? "" : `${fmtMoney(d.amount)} ${d.currency}`),
       h("td", {}, statusBadge(d)),
       h("td", {}, d.deletion_mark ? "" : d.posted
         ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/unpost`)) }, "Отменить проведение")
@@ -316,23 +375,30 @@ async function documentsScreen(params) {
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
       h("tr", {}, h("th", { class: "num" }, "№ в дне"), h("th", {}, "Документ"), h("th", {}, "Время"),
-        h("th", {}, "Организация"), h("th", {}, "Контрагент"), h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
-      rows.length ? rows : h("tr", {}, h("td", { colspan: 10, class: "muted" }, "Документов нет")),
+        h("th", {}, "Организация"), h("th", {}, "Контрагент"), h("th", {}, "Склад"), h("th", { class: "num" }, "Количество"), h("th", { class: "num" }, "Сумма"), h("th", {}, "Статус"), h("th", {}, ""), h("th", {}, "Порядок")),
+      rows.length ? rows : h("tr", {}, h("td", { colspan: 11, class: "muted" }, "Документов нет")),
     ),
   );
 }
 
 // ---------- Форма документа ----------
 
+const WITH_PRICES = ["purchase", "sale", "receipt"];  // в списании цен нет: себестоимость считает программа
+const WITH_VAT = ["purchase", "sale"];               // оприходование — без НДС, в основной валюте
+
 async function documentScreen(id, newType) {
-  const [products, warehouses, organizations, counterparties] = await Promise.all(
+  const [products, warehouses, organizations, counterparties, currencies, rates] = await Promise.all(
     [api("GET", "/api/products"), api("GET", "/api/warehouses"), api("GET", "/api/organizations"),
-     api("GET", "/api/counterparties")]);
+     api("GET", "/api/counterparties"), api("GET", "/api/currencies"), api("GET", "/api/vat-rates")]);
+  const base = currencies.find(c => c.is_base);
   const doc = id ? await api("GET", `/api/documents/${id}`) : {
     doc_type: newType, number: "", doc_date: today() + "T" + new Date().toTimeString().slice(0, 5),
     warehouse_id: selectable(warehouses)[0] && selectable(warehouses)[0].id, posted: false, lines: [],
     organization_id: selectable(organizations).length === 1 ? selectable(organizations)[0].id : null,
+    currency_id: base.id, prices_include_vat: false,
   };
+  const withPrices = WITH_PRICES.includes(doc.doc_type);
+  const withVat = WITH_VAT.includes(doc.doc_type);
 
   const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
@@ -347,16 +413,35 @@ async function documentScreen(id, newType) {
       `${c.name} (${c.code})${markedSuffix(c)}`)));
   const wh = h("select", {}, selectable(warehouses, doc.warehouse_id).map(w =>
     h("option", { value: w.id, selected: w.id === doc.warehouse_id }, w.name + markedSuffix(w))));
+  const currency = h("select", {}, selectable(currencies, doc.currency_id).map(c =>
+    h("option", { value: c.id, selected: c.id === doc.currency_id }, c.code + markedSuffix(c))));
+  const incl = h("input", { type: "checkbox", checked: doc.prices_include_vat });
+  // В новом документе «цены с НДС» подставляется из карточки контрагента, пока пользователь сам не поменял.
+  let inclTouched = !!id;
+  incl.addEventListener("change", () => { inclTouched = true; });
+  cp.addEventListener("change", () => {
+    const c = counterparties.find(x => x.id === Number(cp.value));
+    if (!inclTouched && c) incl.checked = c.prices_include_vat;
+  });
   const linesBody = h("tbody");
+  const totals = h("div", { class: "totals" });
 
   const addLine = (ln = {}) => {
     const prod = h("select", {}, h("option", { value: "" }, "— товар —"),
       selectable(products, ln.product_id).map(p => h("option", { value: p.id, selected: p.id === ln.product_id },
         `${p.name} (${p.code})${markedSuffix(p)}`)));
     const qty = h("input", { type: "number", step: "0.001", min: "0", value: ln.quantity ? Number(ln.quantity) : "" });
+    const price = h("input", { type: "number", step: "0.01", min: "0", value: ln.price != null ? Number(ln.price) : "" });
+    const rate = h("select", {}, h("option", { value: "" }, "по товару"),
+      selectable(rates, ln.vat_rate_id).map(r => h("option", { value: r.id, selected: r.id === ln.vat_rate_id }, r.name + markedSuffix(r))));
+    const amount = h("td", { class: "num" }, ln.amount != null ? fmtMoney(ln.amount) : "");
+    const vatCell = h("td", { class: "num" }, ln.vat_amount != null ? fmtMoney(ln.vat_amount) : "");
     const tr = h("tr", {}, h("td", { class: "num" }), h("td", {}, prod), h("td", {}, qty),
-      h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); } }, "Удалить")));
-    tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value });
+      withPrices ? [h("td", {}, price), amount] : "", withVat ? [h("td", {}, rate), vatCell] : "",
+      h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); recalc(); } }, "Удалить")));
+    tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value,
+      price: withPrices ? price.value : null, vat_rate_id: withVat && rate.value ? Number(rate.value) : null });
+    tr.show = (l) => { amount.textContent = l ? fmtMoney(l.amount) : ""; vatCell.textContent = l ? fmtMoney(l.vat_amount) : ""; };
     linesBody.append(tr);
     renumber();
   };
@@ -364,18 +449,58 @@ async function documentScreen(id, newType) {
   doc.lines.forEach(addLine);
   if (!doc.lines.length) addLine();
 
+  const readLines = () => [...linesBody.children].map(tr => tr.read());
+  const complete = l => l.product_id && Number(l.quantity) > 0 && (!withPrices || l.price !== "");
   const collect = () => {
-    const lines = [...linesBody.children].map(tr => tr.read());
-    if (lines.some(l => !l.product_id || !(Number(l.quantity) > 0))) {
-      throw new Error("В каждой строке выберите товар и укажите количество больше нуля");
+    const lines = readLines();
+    if (lines.some(l => !complete(l))) {
+      throw new Error(withPrices ? "В каждой строке выберите товар, укажите количество больше нуля и цену"
+        : "В каждой строке выберите товар и укажите количество больше нуля");
     }
     const body = { doc_date: date.value, warehouse_id: Number(wh.value), lines };
     if (cpLabel) {
       if (!cp.value) throw new Error(`Укажите: ${cpLabel.toLowerCase()}`);
       body.counterparty_id = Number(cp.value);
     }
+    if (withVat) { body.currency_id = Number(currency.value); body.prices_include_vat = incl.checked; }
     return body;
   };
+
+  const showTotals = (d) => {
+    if (!withPrices) { totals.replaceChildren(); return; }
+    if (!d || d.amount == null) { totals.replaceChildren(h("span", { class: "muted" }, "Итоги появятся, когда в строках будут товар, количество и цена")); return; }
+    const parts = [`Итого: ${fmtMoney(d.amount)} ${d.currency}`];
+    if (withVat) parts.push(d.prices_include_vat ? `в т. ч. НДС ${fmtMoney(d.vat_amount)}` : `НДС ${fmtMoney(d.vat_amount)} (сверху)`);
+    if (d.currency !== base.code) {
+      const inBase = d.lines.reduce((s, l) => s + Number(l.net_base) + Number(l.vat_base), 0);
+      parts.push(`курс ${fmtRate(d.currency_rate)}` + (d.currency_multiplicity > 1 ? ` за ${d.currency_multiplicity}` : "") +
+        `, в ${base.code}: ${fmtMoney(inBase)}`);
+    }
+    totals.replaceChildren(h("strong", {}, parts.join(" · ")));
+  };
+  // Суммы и НДС считает программа (сервер) — экран только показывает результат.
+  let timer = null;
+  const recalc = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const rows = [...linesBody.children];
+      if (!withPrices || rows.some(tr => !complete(tr.read())) || (cpLabel && !cp.value) || !org.value) {
+        rows.forEach(tr => tr.show(null)); showTotals(null); return;
+      }
+      try {
+        const d = await api("POST", "/api/documents/calculate",
+          { ...collect(), doc_type: doc.doc_type, organization_id: Number(org.value) });
+        rows.forEach((tr, i) => tr.show(d.lines[i]));
+        showTotals(d);
+      } catch (e) {
+        rows.forEach(tr => tr.show(null));
+        totals.replaceChildren(h("span", { class: "muted" }, "Не удалось посчитать: " + e.message));
+      }
+    }, 300);
+  };
+  linesBody.addEventListener("input", recalc);
+  linesBody.addEventListener("change", recalc);
+  [date, cp, currency, incl, org].forEach(el => el.addEventListener("change", recalc));
 
   const save = (andPost) => guarded(async () => {
     const body = collect();
@@ -399,9 +524,15 @@ async function documentScreen(id, newType) {
     marked ? h("p", { class: "notice" }, "Документ помечен на удаление: его нельзя изменить или провести. " +
       "Снимите пометку, чтобы работать с ним, или удалите его в разделе «Удаление помеченных».") : "",
     id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
-    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date), cpLabel ? field(cpLabel, cp) : "", field("Склад", wh)),
+    h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date),
+      cpLabel ? field(cpLabel, cp) : "", field("Склад", wh),
+      withVat ? [field("Валюта", currency), h("label", { class: "inline" }, incl, "цены включают НДС")] : ""),
+    doc.doc_type === "issue" ? h("p", { class: "muted" }, "В списании цены не указываются: себестоимость списанного товара считает программа.") : "",
+    doc.doc_type === "receipt" ? h("p", { class: "muted" }, `Оприходование — в ${base.code}, без НДС; цена — учётная стоимость товара.`) : "",
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
-      h("th", {}, "Количество"), h("th", {}, ""))), linesBody),
+      h("th", {}, "Количество"), withPrices ? [h("th", {}, "Цена"), h("th", { class: "num" }, "Сумма")] : "",
+      withVat ? [h("th", {}, "Ставка НДС"), h("th", { class: "num" }, "НДС")] : "", h("th", {}, ""))), linesBody),
+    totals,
     h("div", { class: "toolbar" },
       h("button", { onclick: () => addLine() }, "+ Строка"),
       h("span", { style: "flex:1" }),
@@ -417,6 +548,7 @@ async function documentScreen(id, newType) {
     !warehouses.length || !products.length || !organizations.length
       ? h("p", { class: "muted" }, "Сначала заполните справочники «Организации», «Склады» и «Товары».") : "",
   );
+  showTotals(id ? doc : null);
   if (marked) {  // помеченный документ только для просмотра
     app.querySelectorAll("input, select, button").forEach(el => {
       if (!["Снять пометку", "Назад"].includes(el.textContent)) el.disabled = true;
@@ -519,6 +651,7 @@ async function route() {
     else if (parts[0] === "turnovers") await turnoversScreen(params);
     else if (parts[0] === "deletion") await deletionScreen();
     else if (parts[0] === "currencies") await currenciesScreen();
+    else if (parts[0] === "vat-rates") await vatRatesScreen();
     else if (parts[0] === "currency") await currencyRatesScreen(Number(parts[1]));
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));

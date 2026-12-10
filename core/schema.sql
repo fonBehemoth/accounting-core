@@ -1,10 +1,44 @@
 -- Схема прототипа ядра. Все таблицы создаются заново функцией core.db.create_schema().
 
--- Справочник «Товары»
+-- Валюты. Основная валюта учёта задаётся страной установки (settings.base_currency).
+CREATE TABLE catalog_currency (
+    id       bigserial PRIMARY KEY,
+    code     char(3) NOT NULL UNIQUE,        -- ISO 4217: UAH, EUR, USD
+    name     text NOT NULL,
+    decimals smallint NOT NULL DEFAULT 2 CHECK (decimals BETWEEN 0 AND 4),
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+
+-- Курсы валют к основной: rate основной валюты за multiplicity единиц валюты.
+-- Курс действует с rate_date до следующей записи.
+CREATE TABLE currency_rate (
+    currency_id  bigint NOT NULL REFERENCES catalog_currency(id) ON DELETE CASCADE,
+    rate_date    date NOT NULL,
+    rate         numeric(18,6) NOT NULL CHECK (rate > 0),
+    multiplicity integer NOT NULL DEFAULT 1 CHECK (multiplicity > 0),
+    PRIMARY KEY (currency_id, rate_date)
+);
+
+-- Ставки НДС. Начальный набор — по стране установки; процент и вид после создания не меняются.
+-- kind: rate — процент; exempt — «Не облагается»; not_payer — «Без НДС» (продавец не плательщик).
+CREATE TABLE catalog_vat_rate (
+    id          bigserial PRIMARY KEY,
+    name        varchar(50) NOT NULL,
+    kind        varchar(10) NOT NULL CHECK (kind IN ('rate', 'exempt', 'not_payer')),
+    percent     numeric(5,2) CHECK ((kind = 'rate') = (percent IS NOT NULL)),
+    active_from date,
+    active_to   date,
+    is_default  boolean NOT NULL DEFAULT false,
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+CREATE UNIQUE INDEX catalog_vat_rate_default ON catalog_vat_rate (is_default) WHERE is_default;
+
+-- Справочник «Товары». vat_rate_id — ставка НДС по умолчанию (пусто — общая ставка по умолчанию).
 CREATE TABLE catalog_product (
     id          bigserial PRIMARY KEY,
     code        varchar(20)  NOT NULL UNIQUE,
     name        varchar(150) NOT NULL,
+    vat_rate_id bigint REFERENCES catalog_vat_rate(id),
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
@@ -22,6 +56,7 @@ CREATE TABLE catalog_organization (
     id          bigserial PRIMARY KEY,
     name        varchar(150) NOT NULL,
     prefix      varchar(3)   NOT NULL UNIQUE,
+    vat_payer   boolean      NOT NULL DEFAULT true,  -- плательщик НДС
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
@@ -34,6 +69,8 @@ CREATE TABLE catalog_counterparty (
     name        varchar(150) NOT NULL,
     country     char(2)      NOT NULL,
     code        varchar(20)  NOT NULL,
+    -- Как обычно указаны цены в документах с этим контрагентом (подставляется в новый документ).
+    prices_include_vat boolean NOT NULL DEFAULT false,
     deletion_mark boolean NOT NULL DEFAULT false
 );
 -- Код не уникален: повтор допускается только с подтверждением пользователя (проверяет ядро).
@@ -57,6 +94,13 @@ CREATE TABLE document (
     day_order   integer     NOT NULL CHECK (day_order > 0),
     warehouse_id bigint     NOT NULL REFERENCES catalog_warehouse(id),
     posted      boolean     NOT NULL DEFAULT false,
+    -- Валюта документа и курс, по которому считались суммы в основной валюте.
+    currency_id bigint      NOT NULL REFERENCES catalog_currency(id),
+    currency_rate numeric(18,6) NOT NULL DEFAULT 1,
+    currency_multiplicity integer NOT NULL DEFAULT 1,
+    prices_include_vat boolean NOT NULL DEFAULT false,
+    amount      numeric(15,2),  -- итог документа (с НДС); у списания нет сумм
+    vat_amount  numeric(15,2),
     -- Пометка на удаление: помеченный документ не проведён и не может быть проведён.
     deletion_mark boolean   NOT NULL DEFAULT false,
     CONSTRAINT document_marked_not_posted CHECK (NOT (deletion_mark AND posted)),
@@ -71,6 +115,14 @@ CREATE TABLE document_line (
     line_no     integer NOT NULL,
     product_id  bigint  NOT NULL REFERENCES catalog_product(id),
     quantity    numeric(15,3) NOT NULL CHECK (quantity > 0),
+    -- Цена и суммы (в валюте документа); у списания пусто — себестоимость считает программа.
+    price       numeric(18,4) CHECK (price >= 0),
+    vat_rate_id bigint REFERENCES catalog_vat_rate(id),
+    amount      numeric(15,2),  -- количество × цена (с НДС или без — как цены в документе)
+    vat_amount  numeric(15,2),
+    net_amount  numeric(15,2),  -- без НДС
+    net_base    numeric(15,2),  -- без НДС, в основной валюте
+    vat_base    numeric(15,2),  -- НДС в основной валюте
     PRIMARY KEY (document_id, line_no)
 );
 
@@ -107,25 +159,6 @@ CREATE TABLE reg_stock_totals (
     PRIMARY KEY (organization_id, warehouse_id, product_id, month)
 );
 CREATE INDEX reg_stock_totals_wh_pr ON reg_stock_totals (warehouse_id, product_id, month);
-
--- Валюты. Основная валюта учёта задаётся страной установки (settings.base_currency).
-CREATE TABLE catalog_currency (
-    id       bigserial PRIMARY KEY,
-    code     char(3) NOT NULL UNIQUE,        -- ISO 4217: UAH, EUR, USD
-    name     text NOT NULL,
-    decimals smallint NOT NULL DEFAULT 2 CHECK (decimals BETWEEN 0 AND 4),
-    deletion_mark boolean NOT NULL DEFAULT false
-);
-
--- Курсы валют к основной: rate основной валюты за multiplicity единиц валюты.
--- Курс действует с rate_date до следующей записи.
-CREATE TABLE currency_rate (
-    currency_id  bigint NOT NULL REFERENCES catalog_currency(id) ON DELETE CASCADE,
-    rate_date    date NOT NULL,
-    rate         numeric(18,6) NOT NULL CHECK (rate > 0),
-    multiplicity integer NOT NULL DEFAULT 1 CHECK (multiplicity > 0),
-    PRIMARY KEY (currency_id, rate_date)
-);
 
 -- Настройки установки (страна и т. п.). Задаются при создании базы.
 CREATE TABLE settings (

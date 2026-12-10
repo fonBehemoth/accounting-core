@@ -22,12 +22,18 @@ def list_countries():
 
 @router.post("", response_model=Counterparty, status_code=201)
 def create_counterparty(body: CounterpartyIn, conn=Depends(get_conn)):
-    return cps.get_counterparty(conn, cps.create_counterparty(conn, body.name, body.code,
-                                                             body.confirm_duplicate, body.country))
+    with conn.transaction():
+        cp_id = cps.create_counterparty(conn, body.name, body.code, body.confirm_duplicate, body.country)
+        if body.prices_include_vat is not None:
+            cps.set_prices_include_vat(conn, cp_id, body.prices_include_vat)
+    return cps.get_counterparty(conn, cp_id)
 
 
 @router.put("/{counterparty_id}", response_model=Counterparty)
 def update_counterparty(counterparty_id: int, body: CounterpartyIn, conn=Depends(get_conn)):
-    cps.update_counterparty(conn, counterparty_id, body.name, body.code, body.confirm_duplicate,
-                            body.country)
+    with conn.transaction():
+        cps.update_counterparty(conn, counterparty_id, body.name, body.code, body.confirm_duplicate,
+                                body.country)
+        if body.prices_include_vat is not None:
+            cps.set_prices_include_vat(conn, counterparty_id, body.prices_include_vat)
     return cps.get_counterparty(conn, counterparty_id)

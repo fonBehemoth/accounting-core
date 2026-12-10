@@ -107,7 +107,7 @@ def list_organizations(conn) -> list[dict]:
     return conn.execute(_SELECT + " ORDER BY o.name").fetchall()
 
 
-_SELECT = ("SELECT o.id, o.name, o.prefix, o.deletion_mark, "
+_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.deletion_mark, "
            "EXISTS (SELECT 1 FROM document d WHERE d.organization_id = o.id) AS has_documents "
            "FROM catalog_organization o")
 
@@ -126,3 +126,11 @@ def _check_unique(conn, prefix: str, own_id: int | None) -> None:
     ).fetchone()
     if row:
         raise OrganizationError(f"Префикс «{prefix}» уже занят организацией «{row['name']}»")
+
+
+def set_vat_payer(conn, organization_id: int, vat_payer: bool) -> None:
+    """Плательщик НДС или нет. Не плательщик продаёт «Без НДС».
+    Действует на документы, которые записываются после изменения."""
+    if conn.execute("UPDATE catalog_organization SET vat_payer = %s WHERE id = %s",
+                    (bool(vat_payer), organization_id)).rowcount == 0:
+        raise OrganizationError(f"Организация {organization_id} не найдена")

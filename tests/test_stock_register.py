@@ -22,7 +22,7 @@ def movements(conn, doc_id):
 
 def receipt(conn, data, number, dd, qty, product="coffee", wh="main", post=True, hour=12):
     return docs.create_document(conn, RECEIPT, number, d(dd, hour), data[wh],
-                                [Line(data[product], qty)], post=post)
+                                [Line(data[product], qty, 10)], post=post)
 
 
 def issue(conn, data, number, dd, qty, product="coffee", wh="main", post=True, hour=12):
@@ -45,7 +45,7 @@ def test_draft_has_no_movements(conn, data):
 
 def test_receipt_posting_creates_receipt_movements(conn, data):
     doc = docs.create_document(conn, RECEIPT, "R-1", d(1), data["main"],
-                               [Line(data["coffee"], 10), Line(data["tea"], "2.5")], post=True)
+                               [Line(data["coffee"], 10, 10), Line(data["tea"], "2.5", 10)], post=True)
     assert movements(conn, doc) == [
         {"movement": "receipt", "period": day(1), "warehouse_id": data["main"],
          "product_id": data["coffee"], "quantity": Decimal("10")},
@@ -159,7 +159,7 @@ def test_balance_across_months_uses_totals_correctly(conn, data):
     for n, (dt, qty) in enumerate([(date(2026, 1, 15), 5), (date(2026, 2, 1), 7),
                                    (date(2026, 2, 28), 11), (date(2026, 3, 31), 13)]):
         docs.create_document(conn, RECEIPT, f"R-{n}", datetime.combine(dt, datetime.min.time()),
-                             data["main"], [Line(data["coffee"], qty)], post=True)
+                             data["main"], [Line(data["coffee"], qty, 10)], post=True)
     assert bal(conn, data, date(2026, 1, 31)) == 5
     assert bal(conn, data, date(2026, 2, 1), reg.START_OF_DAY) == 5
     assert bal(conn, data, date(2026, 2, 1)) == 12
@@ -254,7 +254,7 @@ def test_backdated_issue_names_the_later_document_that_suffers(conn, data):
 
 def test_backdated_check_spans_months(conn, data):
     docs.create_document(conn, RECEIPT, "R-1", datetime(2026, 1, 10), data["main"],
-                         [Line(data["coffee"], 10)], post=True)
+                         [Line(data["coffee"], 10, 10)], post=True)
     docs.create_document(conn, ISSUE, "I-2", datetime(2026, 6, 10), data["main"],
                          [Line(data["coffee"], 10)], post=True)
     with pytest.raises(NegativeBalanceError) as e:
@@ -275,7 +275,7 @@ def test_repost_does_not_duplicate_movements(conn, data):
 
 def test_edit_posted_document_rebuilds_movements(conn, data):
     doc = receipt(conn, data, "R-1", 1, 10)
-    docs.update_document(conn, doc, lines=[Line(data["tea"], 3)])
+    docs.update_document(conn, doc, lines=[Line(data["tea"], 3, 10)])
     assert [(m["product_id"], m["quantity"]) for m in movements(conn, doc)] == [(data["tea"], 3)]
     assert bal(conn, data) == 0
     assert bal(conn, data, product="tea") == 3
@@ -299,7 +299,7 @@ def test_reducing_consumed_receipt_is_rejected_and_document_unchanged(conn, data
     doc = receipt(conn, data, "R-1", 1, 10)
     issue(conn, data, "I-1", 2, 8)
     with pytest.raises(NegativeBalanceError) as e:
-        docs.update_document(conn, doc, lines=[Line(data["coffee"], 5)])
+        docs.update_document(conn, doc, lines=[Line(data["coffee"], 5, 10)])
     assert e.value.shortages[0]["number"] == "I-1"
     assert docs.get_document(conn, doc)["lines"][0]["quantity"] == 10
     assert movements(conn, doc)[0]["quantity"] == 10
@@ -318,7 +318,7 @@ def test_moving_receipt_after_its_issue_is_rejected(conn, data):
 
 def test_edit_draft_does_not_create_movements(conn, data):
     doc = receipt(conn, data, "R-1", 1, 10, post=False)
-    docs.update_document(conn, doc, lines=[Line(data["coffee"], 20)])
+    docs.update_document(conn, doc, lines=[Line(data["coffee"], 20, 10)])
     assert movements(conn, doc) == []
 
 
@@ -360,12 +360,12 @@ def test_post_again_after_unpost(conn, data):
 
 def test_monthly_totals_match_movements_after_many_operations(conn, data):
     r1 = docs.create_document(conn, RECEIPT, "R-1", datetime(2026, 1, 31), data["main"],
-                              [Line(data["coffee"], 10), Line(data["tea"], 4)], post=True)
+                              [Line(data["coffee"], 10, 10), Line(data["tea"], 4, 10)], post=True)
     i1 = docs.create_document(conn, ISSUE, "I-1", datetime(2026, 2, 1), data["main"],
                               [Line(data["coffee"], 3)], post=True)
     docs.update_document(conn, r1, doc_date=datetime(2026, 1, 5))
     docs.update_document(conn, i1, doc_date=datetime(2026, 3, 1), lines=[Line(data["tea"], 4)])
-    docs.update_document(conn, r1, warehouse_id=data["main"], lines=[Line(data["tea"], 4)])
+    docs.update_document(conn, r1, warehouse_id=data["main"], lines=[Line(data["tea"], 4, 10)])
     docs.unpost(conn, i1)
     docs.post(conn, i1)
     totals = conn.execute(
@@ -427,7 +427,7 @@ def test_parallel_document_creation_gets_unique_day_numbers(conn, other_conn, da
         try:
             for n in range(15):
                 docs.create_document(c, RECEIPT, f"{prefix}-{n}", d(7), data["main"],
-                                     [Line(data["coffee"], 1)], post=True)
+                                     [Line(data["coffee"], 1, 10)], post=True)
         except Exception as e:  # noqa: BLE001
             failures.append(e)
 
@@ -445,7 +445,7 @@ def test_parallel_issues_in_different_months_cannot_both_take_stock(conn, other_
     """То же, но расходы в разных месяцах: строки итогов разные, защищает только блокировка пары."""
     for rnd in range(20):
         docs.create_document(conn, RECEIPT, f"R-{rnd}", datetime(2026, 1, 10), data["main"],
-                             [Line(data["coffee"], 10 - bal(conn, data))], post=True)
+                             [Line(data["coffee"], 10 - bal(conn, data), 10)], post=True)
         a = docs.create_document(conn, ISSUE, f"IA-{rnd}", datetime(2026, 2, 10), data["main"],
                                  [Line(data["coffee"], 8)])
         b = docs.create_document(conn, ISSUE, f"IB-{rnd}", datetime(2026, 3, 10), data["main"],
@@ -476,7 +476,7 @@ def test_parallel_issues_in_different_months_cannot_both_take_stock(conn, other_
 def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
     """Расход одной организации не может списать товар, пришедший на другую, даже на общем складе."""
     other = organizations.create_organization(conn, "Dubois Trade")
-    docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 10)],
+    docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 10, 10)],
                          post=True, organization_id=data["org"])
     with pytest.raises(NegativeBalanceError) as e:
         docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 1)],
@@ -485,7 +485,7 @@ def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
     assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-СП-000001"
     assert "Организация «Dubois Trade»" in str(e.value)
 
-    docs.create_document(conn, RECEIPT, None, d(2), data["main"], [Line(data["coffee"], 4)],
+    docs.create_document(conn, RECEIPT, None, d(2), data["main"], [Line(data["coffee"], 4, 10)],
                          post=True, organization_id=other)
     docs.create_document(conn, ISSUE, None, d(3), data["main"], [Line(data["coffee"], 4)],
                          post=True, organization_id=other)
@@ -497,7 +497,7 @@ def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
 def test_balances_and_turnovers_by_organization(conn, data):
     other = organizations.create_organization(conn, "Dubois Trade")
     for org, qty in ((data["org"], 10), (other, 3)):
-        docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], qty)],
+        docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], qty, 10)],
                              post=True, organization_id=org)
     rows = reg.balances(conn)
     assert [(r["organization_id"], r["balance"]) for r in rows] == [(data["org"], 10), (other, 3)]

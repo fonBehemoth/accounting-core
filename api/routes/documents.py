@@ -2,7 +2,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends
 
-from core import catalogs
+from core import catalogs, currencies, vat
 from core import documents as docs
 from core import counterparties as cps
 from core import organizations as orgs
@@ -14,18 +14,24 @@ router = APIRouter(prefix="/documents", tags=["Документы"])
 
 
 def _lines(lines):
-    return [docs.Line(ln.product_id, ln.quantity) for ln in lines]
+    return [docs.Line(ln.product_id, ln.quantity, ln.price, ln.vat_rate_id) for ln in lines]
 
 
 def _full(conn, doc_id: int) -> dict:
-    doc = docs.get_document(conn, doc_id)
+    return _names(conn, docs.get_document(conn, doc_id))
+
+
+def _names(conn, doc: dict) -> dict:
     names = catalogs.names(conn)
+    rates = {r["id"]: r["name"] for r in vat.list_rates(conn)}
+    doc["currency"] = currencies.get_currency(conn, doc["currency_id"])["code"]
     doc["warehouse"] = names["warehouse"][doc["warehouse_id"]]
     doc["organization"] = orgs.get_organization(conn, doc["organization_id"])["name"]
     doc["counterparty"] = (cps.get_counterparty(conn, doc["counterparty_id"])["name"]
                            if doc["counterparty_id"] else None)
     for ln in doc["lines"]:
         ln["product"] = names["product"][ln["product_id"]]
+        ln["vat_rate"] = rates.get(ln["vat_rate_id"])
     return doc
 
 
@@ -39,8 +45,17 @@ def create_document(body: DocumentIn, conn=Depends(get_conn)):
     doc_id = docs.create_document(conn, body.doc_type, None, body.doc_date,
                                   body.warehouse_id, _lines(body.lines), post=body.post,
                                   organization_id=body.organization_id,
-                                  counterparty_id=body.counterparty_id)
+                                  counterparty_id=body.counterparty_id, currency_id=body.currency_id,
+                                  prices_include_vat=body.prices_include_vat)
     return _full(conn, doc_id)
+
+
+@router.post("/calculate", response_model=Document)
+def calculate_document(body: DocumentIn, conn=Depends(get_conn)):
+    """Суммы и НДС без записи документа — для показа итогов в форме."""
+    return _names(conn, docs.preview(conn, body.doc_type, body.doc_date, body.warehouse_id, _lines(body.lines),
+                                     organization_id=body.organization_id, counterparty_id=body.counterparty_id,
+                                     currency_id=body.currency_id, prices_include_vat=body.prices_include_vat))
 
 
 @router.get("/{doc_id}", response_model=Document)
@@ -50,7 +65,8 @@ def get_document(doc_id: int, conn=Depends(get_conn)):
 
 @router.put("/{doc_id}", response_model=Document)
 def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn)):
-    extra = {"counterparty_id": body.counterparty_id} if "counterparty_id" in body.model_fields_set else {}
+    extra = {f: getattr(body, f) for f in ("counterparty_id", "currency_id", "prices_include_vat")
+             if f in body.model_fields_set}
     docs.update_document(conn, doc_id, doc_date=body.doc_date, warehouse_id=body.warehouse_id,
                          lines=None if body.lines is None else _lines(body.lines), **extra)
     return _full(conn, doc_id)

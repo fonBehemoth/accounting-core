@@ -54,4 +54,6 @@ def init_schema(conn: psycopg.Connection, country: str | None = None) -> bool:
 def _setup_currency(conn, country_code: str) -> None:
     from .currencies import setup_base_currency
     from .numbering import COUNTRIES
+    from .vat import setup_country_rates
     setup_base_currency(conn, COUNTRIES[country_code]["currency"])
+    setup_country_rates(conn, COUNTRIES[country_code]["vat_rates"])

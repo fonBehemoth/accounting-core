@@ -25,3 +25,5 @@ tr.marked td, tr.marked input, tr.marked select, tr.marked a { text-decoration: 
 .notice { background: #fff6e0; border: 1px solid #f0d58c; padding: 8px 12px; }
 .report { background: #fff; border: 1px solid #ddd; padding: 8px 12px; margin: 8px 0; }
 .badge { display: inline-block; }
+label.inline { flex-direction: row; align-items: center; gap: 4px; font-size: 13px; color: #222; }
+.totals { margin: 6px 0; }

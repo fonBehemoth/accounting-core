@@ -22,7 +22,7 @@ from decimal import Decimal
 
 import psycopg
 
-from . import numbering, register
+from . import currencies, numbering, pricing, register, vat
 from .errors import DocumentError, NegativeBalanceError
 
 PURCHASE = "purchase"  # Поступление товаров (от поставщика), контрагент обязателен
@@ -33,6 +33,8 @@ ISSUE = "issue"        # Списание товаров (недостача, п
 # Какие виды документов увеличивают остаток, а какие уменьшают.
 _INCOMING = {PURCHASE, RECEIPT}
 _WITH_COUNTERPARTY = {PURCHASE, SALE}
+_WITH_PRICES = {PURCHASE, SALE, RECEIPT}  # в списании цен нет
+_WITH_VAT = {PURCHASE, SALE}              # оприходование — без НДС, в основной валюте
 
 
 _UNSET = object()  # «не менять» для необязательных полей при изменении документа
@@ -42,6 +44,10 @@ _UNSET = object()  # «не менять» для необязательных �
 class Line:
     product_id: int
     quantity: Decimal | int | str
+    # Цена в валюте документа: обязательна в поступлении, реализации и оприходовании;
+    # в списании не указывается (себестоимость считает программа).
+    price: Decimal | int | str | None = None
+    vat_rate_id: int | None = None  # пусто — ставка товара или ставка по умолчанию
 
 
 DOC_TYPES = {PURCHASE: "Поступление товаров", SALE: "Реализация товаров",
@@ -58,7 +64,8 @@ def _check_counterparty(doc_type: str, counterparty_id: int | None) -> None:
 
 def create_document(conn: psycopg.Connection, doc_type: str, number: str | None, doc_date: datetime,
                     warehouse_id: int, lines: list[Line], post: bool = False,
-                    organization_id: int | None = None, counterparty_id: int | None = None) -> int:
+                    organization_id: int | None = None, counterparty_id: int | None = None,
+                    currency_id: int | None = None, prices_include_vat: bool | None = None) -> int:
     """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
@@ -67,13 +74,22 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
     Организацию документа после создания изменить нельзя: от неё зависит номер.
     Явный номер (number) — только для служебного использования, например переноса
     документов из другой программы с их старыми номерами. Пользователь номер не вводит.
+    currency_id — валюта документа (по умолчанию основная); prices_include_vat — цены с НДС
+    (по умолчанию — как указано у контрагента).
     """
     if doc_type not in DOC_TYPES:
         raise DocumentError(f"Неизвестный вид документа: {doc_type}")
     _check_counterparty(doc_type, counterparty_id)
     with conn.transaction():
         _check_not_marked(conn, organization=organization_id, warehouse=warehouse_id,
-                          counterparty=counterparty_id, products=[ln.product_id for ln in lines])
+                          counterparty=counterparty_id, products=[ln.product_id for ln in lines],
+                          currency=currency_id)
+        if currency_id is None:
+            currency_id = currencies.base_currency(conn)["id"]
+        if prices_include_vat is None:
+            prices_include_vat = bool(counterparty_id) and conn.execute(
+                "SELECT prices_include_vat FROM catalog_counterparty WHERE id = %s",
+                (counterparty_id,)).fetchone()["prices_include_vat"]
         register.lock_days(conn, [doc_date.date()])
         org = _organization(conn, organization_id)
         number = (number or "").strip()
@@ -85,13 +101,15 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
             with conn.transaction():
                 doc_id = conn.execute(
                     "INSERT INTO document (doc_type, number, organization_id, counterparty_id, doc_date, "
-                    "warehouse_id, day_order) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                    "warehouse_id, day_order, currency_id, prices_include_vat) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
                     (doc_type, number, org["id"], counterparty_id, doc_date, warehouse_id,
-                     _next_order(conn, doc_date.date())),
+                     _next_order(conn, doc_date.date()), currency_id, prices_include_vat),
                 ).fetchone()["id"]
         except psycopg.errors.UniqueViolation:
             raise DocumentError(f"Номер «{number}» уже есть у другого документа этого вида") from None
         _write_lines(conn, doc_id, lines)
+        _recalculate(conn, doc_id, check_marks=True)
         if post:
             _post(conn, doc_id)
     return doc_id
@@ -99,7 +117,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
 
 def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                     warehouse_id: int | None = None, lines: list[Line] | None = None,
-                    counterparty_id=_UNSET) -> None:
+                    counterparty_id=_UNSET, currency_id=_UNSET, prices_include_vat=_UNSET) -> None:
     """Изменяет документ. Если он проведён — перепроводит.
 
     При переносе на другой день документ встаёт в конец нового дня,
@@ -115,7 +133,8 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
             conn,
             warehouse=warehouse_id if warehouse_id not in (None, doc["warehouse_id"]) else None,
             counterparty=counterparty_id if counterparty_id not in (_UNSET, None, doc["counterparty_id"]) else None,
-            products=[ln.product_id for ln in (lines or []) if ln.product_id not in old_products])
+            products=[ln.product_id for ln in (lines or []) if ln.product_id not in old_products],
+            currency=currency_id if currency_id not in (_UNSET, None, doc["currency_id"]) else None)
         old_day = doc["doc_day"]
         new_date = doc_date or doc["doc_date"]
         day_order = doc["day_order"]
@@ -135,11 +154,37 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
         if counterparty_id is not _UNSET:  # None — очистить
             _check_counterparty(doc["doc_type"], counterparty_id)
             conn.execute("UPDATE document SET counterparty_id = %s WHERE id = %s", (counterparty_id, doc_id))
+        if currency_id is not _UNSET:
+            conn.execute("UPDATE document SET currency_id = %s WHERE id = %s",
+                         (currency_id or currencies.base_currency(conn)["id"], doc_id))
+        if prices_include_vat is not _UNSET:
+            conn.execute("UPDATE document SET prices_include_vat = %s WHERE id = %s",
+                         (bool(prices_include_vat), doc_id))
+        old_rates = set()
         if lines is not None:
+            old_rates = {r["vat_rate_id"] for r in conn.execute(
+                "SELECT vat_rate_id FROM document_line WHERE document_id = %s", (doc_id,)).fetchall()}
             conn.execute("DELETE FROM document_line WHERE document_id = %s", (doc_id,))
             _write_lines(conn, doc_id, lines)
+        _recalculate(conn, doc_id, check_marks=lines is not None, keep_rates=old_rates)
         if doc["posted"]:
             _post(conn, doc_id)
+
+
+def preview(conn, doc_type: str, doc_date: datetime, warehouse_id: int, lines: list[Line],
+            organization_id: int | None = None, counterparty_id: int | None = None,
+            currency_id: int | None = None, prices_include_vat: bool | None = None) -> dict:
+    """Расчёт сумм и НДС без записи: для показа итогов в форме документа до записи.
+
+    Документ создаётся в транзакции, которая затем откатывается, — расчёт тот же, что при записи.
+    """
+    with conn.transaction(force_rollback=True):
+        doc_id = create_document(conn, doc_type, None, doc_date, warehouse_id, lines,
+                                 organization_id=organization_id, counterparty_id=counterparty_id,
+                                 currency_id=currency_id, prices_include_vat=prices_include_vat)
+        doc = get_document(conn, doc_id)
+    doc["id"], doc["number"] = None, ""
+    return doc
 
 
 def post(conn, doc_id: int) -> None:
@@ -230,11 +275,12 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
         """
         SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted, d.deletion_mark,
                d.warehouse_id, w.name AS warehouse, d.organization_id, o.name AS organization,
-               d.counterparty_id, c.name AS counterparty,
+               d.counterparty_id, c.name AS counterparty, d.amount, d.vat_amount, cur.code AS currency,
                (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity
         FROM document d JOIN catalog_warehouse w ON w.id = d.warehouse_id
         JOIN catalog_organization o ON o.id = d.organization_id
         LEFT JOIN catalog_counterparty c ON c.id = d.counterparty_id
+        JOIN catalog_currency cur ON cur.id = d.currency_id
         WHERE d.doc_day BETWEEN %s AND %s AND (%s::varchar IS NULL OR d.doc_type = %s)
         ORDER BY d.doc_day, d.day_order
         """,
@@ -256,7 +302,8 @@ def get_document(conn, doc_id: int) -> dict:
     if doc is None:
         raise DocumentError(f"Документ {doc_id} не найден")
     doc["lines"] = conn.execute(
-        "SELECT line_no, product_id, quantity FROM document_line "
+        "SELECT line_no, product_id, quantity, price, vat_rate_id, amount, vat_amount, net_amount, "
+        "net_base, vat_base FROM document_line "
         "WHERE document_id = %s ORDER BY line_no",
         (doc_id,),
     ).fetchall()
@@ -272,13 +319,15 @@ _MARK_CHECKS = {
     "organization": ("catalog_organization", "Организация"),
     "warehouse": ("catalog_warehouse", "Склад"),
     "counterparty": ("catalog_counterparty", "Контрагент"),
+    "currency": ("catalog_currency", "Валюта"),
 }
 
 
-def _check_not_marked(conn, organization=None, warehouse=None, counterparty=None, products=()) -> None:
+def _check_not_marked(conn, organization=None, warehouse=None, counterparty=None, products=(),
+                      currency=None) -> None:
     """Помеченные на удаление элементы справочников нельзя выбирать в документах."""
     for kind, value in (("organization", organization), ("warehouse", warehouse),
-                        ("counterparty", counterparty)):
+                        ("counterparty", counterparty), ("currency", currency)):
         if value is None:
             continue
         table, title = _MARK_CHECKS[kind]
@@ -342,10 +391,90 @@ def _write_lines(conn, doc_id: int, lines: list[Line]) -> None:
         raise DocumentError("В документе нет строк")
     with conn.cursor() as cur:
         cur.executemany(
-            "INSERT INTO document_line (document_id, line_no, product_id, quantity) "
-            "VALUES (%s, %s, %s, %s)",
-            [(doc_id, i, ln.product_id, Decimal(str(ln.quantity))) for i, ln in enumerate(lines, 1)],
+            "INSERT INTO document_line (document_id, line_no, product_id, quantity, price, vat_rate_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            [(doc_id, i, ln.product_id, Decimal(str(ln.quantity)),
+              None if ln.price is None else Decimal(str(ln.price)), ln.vat_rate_id)
+             for i, ln in enumerate(lines, 1)],
         )
+
+
+def _recalculate(conn, doc_id: int, check_marks: bool = False, keep_rates=frozenset()) -> None:
+    """Проверяет цены и ставки НДС и пересчитывает суммы документа (см. core/pricing.py).
+
+    Курс валюты берётся на дату документа и сохраняется в документе.
+    check_marks — проверять пометку на удаление у вновь выбранных ставок (keep_rates — уже
+    выбранные раньше, их пометка не мешает).
+    """
+    doc = conn.execute("SELECT * FROM document WHERE id = %s", (doc_id,)).fetchone()
+    lines = conn.execute(
+        "SELECT l.line_no, l.quantity, l.price, l.vat_rate_id, p.vat_rate_id AS product_rate, p.name "
+        "FROM document_line l JOIN catalog_product p ON p.id = l.product_id "
+        "WHERE l.document_id = %s ORDER BY l.line_no", (doc_id,)).fetchall()
+    kind = doc["doc_type"]
+    title = DOC_TYPES[kind]
+    if kind not in _WITH_PRICES:
+        if any(ln["price"] is not None for ln in lines):
+            raise DocumentError(f"В документе «{title}» цена не указывается: себестоимость считает программа")
+        conn.execute("UPDATE document SET amount = NULL, vat_amount = NULL, prices_include_vat = false "
+                     "WHERE id = %s", (doc_id,))
+        return
+    for ln in lines:
+        if ln["price"] is None:
+            raise DocumentError(f"Строка {ln['line_no']} («{ln['name']}»): укажите цену")
+    base = currencies.base_currency(conn)
+    if kind not in _WITH_VAT:
+        if doc["currency_id"] != base["id"]:
+            raise DocumentError(f"Документ «{title}» оформляется только в основной валюте ({base['code']})")
+        if doc["prices_include_vat"] or any(ln["vat_rate_id"] for ln in lines):
+            raise DocumentError(f"В документе «{title}» НДС не указывается")
+    day = doc["doc_day"]
+    currency = currencies.get_currency(conn, doc["currency_id"])
+    rate, multiplicity = currencies.rate_on(conn, currency["id"], day)
+    rates = _line_rates(conn, doc, lines, check_marks, keep_rates) if kind in _WITH_VAT else [None] * len(lines)
+    result = pricing.calculate(
+        [pricing.LineIn(ln["quantity"], ln["price"], r["percent"] if r else None, r["id"] if r else None)
+         for ln, r in zip(lines, rates)],
+        doc["prices_include_vat"], currency["decimals"], rate, multiplicity, base["decimals"])
+    with conn.cursor() as cur:
+        cur.executemany(
+            "UPDATE document_line SET vat_rate_id = %s, amount = %s, vat_amount = %s, net_amount = %s, "
+            "net_base = %s, vat_base = %s WHERE document_id = %s AND line_no = %s",
+            [(r["id"] if r else None, o.amount, o.vat_amount, o.net_amount, o.net_base, o.vat_base,
+              doc_id, ln["line_no"]) for ln, r, o in zip(lines, rates, result)])
+    total_vat = sum(o.vat_amount for o in result)
+    total = sum(o.amount for o in result) + (0 if doc["prices_include_vat"] else total_vat)
+    conn.execute(
+        "UPDATE document SET currency_rate = %s, currency_multiplicity = %s, amount = %s, vat_amount = %s "
+        "WHERE id = %s", (rate, multiplicity, total, total_vat, doc_id))
+
+
+def _line_rates(conn, doc, lines, check_marks: bool, keep_rates) -> list[dict]:
+    """Ставка НДС каждой строки: указанная, иначе ставка товара, иначе ставка по умолчанию.
+
+    Организация — не плательщик НДС: в реализации всегда «Без НДС».
+    """
+    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
+                         (doc["organization_id"],)).fetchone()["vat_payer"]
+    selling_without_vat = doc["doc_type"] == SALE and not payer
+    default = vat.not_payer_rate(conn) if selling_without_vat else vat.default_rate(conn)
+    result = []
+    for ln in lines:
+        rate_id = ln["vat_rate_id"] or (None if selling_without_vat else ln["product_rate"])
+        rate = vat.get_rate(conn, rate_id) if rate_id else default
+        where = f"Строка {ln['line_no']} («{ln['name']}»)"
+        if rate is None:
+            raise DocumentError(f"{where}: укажите ставку НДС")
+        if selling_without_vat and rate["kind"] != "not_payer":
+            raise DocumentError(f"{where}: организация не плательщик НДС — в реализации ставка «Без НДС»")
+        if doc["doc_type"] == SALE and payer and rate["kind"] == "not_payer":
+            raise DocumentError(f"{where}: организация плательщик НДС — ставка «{rate['name']}» не подходит")
+        try:
+            vat.check_usable(rate, doc["doc_day"], check_mark=check_marks and rate["id"] not in keep_rates)
+        except vat.VatError as e:
+            raise DocumentError(f"{where}: {e}") from None
+        result.append(rate)
+    return result
 
 
 def _post(conn, doc_id: int) -> None:

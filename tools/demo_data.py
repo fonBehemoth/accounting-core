@@ -6,7 +6,7 @@
 """
 from datetime import datetime
 
-from core import catalogs, counterparties, currencies, db, organizations
+from core import catalogs, counterparties, currencies, db, organizations, vat
 from core import documents as docs
 from core.documents import ISSUE, PURCHASE, RECEIPT, SALE, Line
 
@@ -29,18 +29,25 @@ def main():
         currencies.set_rate(conn, eur, datetime(2026, 12, day).date(), e)
         currencies.set_rate(conn, usd, datetime(2026, 12, day).date(), u)
 
-    def doc(kind, day, org, wh, lines, post=True):
-        return docs.create_document(conn, kind, None, datetime(2026, 12, day, 10, 0), wh,
-                                    [Line(p, q) for p, q in lines], post=post, organization_id=org,
-                                    counterparty_id={PURCHASE: supplier, SALE: customer}.get(kind))
+    import_supplier = counterparties.create_counterparty(conn, "Keller Kaffee GmbH", "DE811234567", country="DE")
+    counterparties.set_prices_include_vat(conn, customer, True)  # ФОП-покупателю цены называем с НДС
+    catalogs.set_product_vat_rate(conn, tea, next(r["id"] for r in vat.list_rates(conn) if r["name"] == "7%"))
 
-    doc(RECEIPT, 1, keller, main_wh, [(coffee, 100), (tea, 50), (sugar, 200)])   # ввод остатков
-    doc(RECEIPT, 1, dubois, branch, [(coffee, 20)])
-    doc(SALE, 3, keller, main_wh, [(coffee, 30), (sugar, 20)])
-    doc(SALE, 5, keller, main_wh, [(tea, 10)])
-    doc(PURCHASE, 5, keller, main_wh, [(coffee, 15)])
+    def doc(kind, day, org, wh, lines, post=True, **kw):
+        kw.setdefault("counterparty_id", {PURCHASE: supplier, SALE: customer}.get(kind))
+        return docs.create_document(conn, kind, None, datetime(2026, 12, day, 10, 0), wh,
+                                    [Line(*ln) for ln in lines], post=post, organization_id=org, **kw)
+
+    doc(RECEIPT, 1, keller, main_wh, [(coffee, 100, 320), (tea, 50, 85), (sugar, 200, 42)])  # ввод остатков
+    doc(RECEIPT, 1, dubois, branch, [(coffee, 20, 330)])
+    doc(SALE, 3, keller, main_wh, [(coffee, 30, 540), (sugar, 20, 72)])
+    doc(SALE, 5, keller, main_wh, [(tea, 10, "149.80")])
+    no_vat = next(r["id"] for r in vat.list_rates(conn) if r["kind"] == "not_payer")
+    # Импорт: в счёте иностранного поставщика украинского НДС нет (НДС платится на таможне).
+    doc(PURCHASE, 5, keller, main_wh, [(coffee, 15, "7.20", no_vat)], currency_id=eur,
+        counterparty_id=import_supplier)
     doc(ISSUE, 6, keller, main_wh, [(sugar, 2)])                                  # порча
-    doc(SALE, 7, dubois, branch, [(coffee, 5)], post=False)
+    doc(SALE, 7, dubois, branch, [(coffee, 5, 560)], post=False)
     print("Демо-данные загружены")
 
 

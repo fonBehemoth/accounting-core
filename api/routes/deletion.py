@@ -11,12 +11,13 @@ router = APIRouter(tags=["Пометка на удаление"])
 
 # Путь в API -> вид объекта в ядре.
 _KINDS = {"documents": "document", "organizations": "organization", "counterparties": "counterparty",
-          "warehouses": "warehouse", "products": "product", "currencies": "currency"}
+          "warehouses": "warehouse", "products": "product", "currencies": "currency",
+          "vat-rates": "vat_rate"}
 
 
 @router.post("/{collection}/{object_id}/mark", status_code=204)
 def set_mark(collection: Literal["documents", "organizations", "counterparties", "warehouses", "products",
-                                     "currencies"],
+                                     "currencies", "vat-rates"],
              object_id: int, body: MarkIn, conn=Depends(get_conn)):
     """Пометить на удаление (mark=true) или снять пометку (mark=false).
 

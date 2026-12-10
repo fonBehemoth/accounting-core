@@ -11,7 +11,7 @@ from tests.conftest import TEST_DSN, d
 
 
 def new(conn, data, kind=RECEIPT, number=None, org=None):
-    doc_id = docs.create_document(conn, kind, number, d(1), data["main"], [Line(data["coffee"], 1)],
+    doc_id = docs.create_document(conn, kind, number, d(1), data["main"], [Line(data["coffee"], 1, None if kind == ISSUE else 10)],
                                   organization_id=org)
     return docs.get_document(conn, doc_id)["number"]
 

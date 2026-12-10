@@ -23,8 +23,9 @@ def ids(client):
 def doc(client, ids, doc_type, day, qty, post=True):
     return client.post("/api/documents", json={
         "doc_type": doc_type, "doc_date": f"2026-12-{day:02d}T10:00:00",
-        "warehouse_id": ids["wh"], "lines": [{"product_id": ids["coffee"], "quantity": str(qty)}],
-        "post": post,
+        "warehouse_id": ids["wh"], "post": post,
+        "lines": [{"product_id": ids["coffee"], "quantity": str(qty),
+                   "price": None if doc_type == "issue" else "10"}],
     })
 
 
@@ -33,7 +34,7 @@ def test_catalogs_crud_and_duplicate_code(client):
     assert r.status_code == 201
     pid = r.json()["id"]
     assert client.put(f"/api/products/{pid}", json={"code": "P-1", "name": "Green tea"}).status_code == 200
-    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea", "deletion_mark": False}]
+    assert client.get("/api/products").json() == [{"id": pid, "code": "P-1", "name": "Green tea", "deletion_mark": False, "vat_rate_id": None}]
     dup = client.post("/api/products", json={"code": "P-1", "name": "Other"})
     assert dup.status_code == 400 and "уже занят" in dup.json()["message"]
     assert client.post("/api/warehouses", json={"code": "", "name": "X"}).status_code == 400
@@ -51,7 +52,7 @@ def test_document_lifecycle_and_auto_number(client, ids):
     assert client.post(f"/api/documents/{d['id']}/unpost").json()["posted"] is False
     assert client.post(f"/api/documents/{d['id']}/post").json()["posted"] is True
     upd = client.put(f"/api/documents/{d['id']}", json={
-        "lines": [{"product_id": ids["coffee"], "quantity": "12.5"}]})
+        "lines": [{"product_id": ids["coffee"], "quantity": "12.5", "price": "10"}]})
     assert upd.json()["lines"][0]["quantity"] == "12.500"
 
 
@@ -113,7 +114,7 @@ def test_unknown_warehouse_is_400(client, ids):
 def test_number_cannot_be_set_through_api(client, ids):
     r = client.post("/api/documents", json={
         "doc_type": "receipt", "number": "MY-1", "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
-        "lines": [{"product_id": ids["coffee"], "quantity": "1"}]})
+        "lines": [{"product_id": ids["coffee"], "quantity": "1", "price": "10"}]})
     assert r.json()["number"] == "КЛ-ОП-000001"  # лишнее поле игнорируется
 
 
@@ -130,7 +131,7 @@ def test_organizations_api(client):
     wh = client.post("/api/warehouses", json={"code": "W", "name": "W"}).json()["id"]
     p = client.post("/api/products", json={"code": "P", "name": "P"}).json()["id"]
     body = {"doc_type": "receipt", "doc_date": "2026-12-01", "warehouse_id": wh,
-            "lines": [{"product_id": p, "quantity": "1"}]}
+            "lines": [{"product_id": p, "quantity": "1", "price": "10"}]}
     assert client.post("/api/documents", json=body).status_code == 400
     d = client.post("/api/documents", json={**body, "organization_id": b["id"]}).json()
     assert d["number"] == f"{b['prefix']}-ОП-000001" and d["organization"] == "Daniel Keller FOP"
@@ -155,7 +156,7 @@ def test_counterparties_api_and_document_counterparty(client, ids):
     assert ok.status_code == 201
     cid = sup.json()["id"]
     body = {"doc_type": "purchase", "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
-            "lines": [{"product_id": ids["coffee"], "quantity": "1"}], "post": True}
+            "lines": [{"product_id": ids["coffee"], "quantity": "1", "price": "10"}], "post": True}
     no_cp = client.post("/api/documents", json=body)
     assert no_cp.status_code == 400 and "поставщика" in no_cp.json()["message"]
     d = client.post("/api/documents", json={**body, "counterparty_id": cid}).json()

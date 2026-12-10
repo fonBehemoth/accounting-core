@@ -47,7 +47,7 @@ def test_create_with_own_prefix_and_validation(conn):
 def test_prefix_locked_after_first_document(conn, data):
     org = data["org"]
     orgs.update_organization(conn, org, "Keller Logistics", "КЕЛ")   # документов нет — можно
-    docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 1)])
+    docs.create_document(conn, RECEIPT, None, d(1), data["main"], [Line(data["coffee"], 1, 10)])
     assert orgs.get_organization(conn, org)["has_documents"] is True
     with pytest.raises(OrganizationError, match="не может быть изменён"):
         orgs.update_organization(conn, org, "Keller Logistics", "КЛ")
