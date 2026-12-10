@@ -173,7 +173,7 @@ CREATE INDEX reg_stock_movement_period ON reg_stock_movement (period);
 -- Регистр «Торговая наценка» (метод «по цене продажи», аналог счёта 285 в Украине).
 -- По строке на строку документа организации-розницы: НДС и наценка в продажной стоимости товара.
 -- Продажная стоимость — в reg_stock_movement.amount той же строки; себестоимость = продажная − НДС − наценка.
--- Приход и переоценка — из документа; расход — по среднему проценту наценки склада за месяц
+-- Приход и переоценка — из документа; расход — по среднему проценту наценки товара на складе за месяц
 -- (считает регистр, пересчитывает при изменениях задним числом).
 CREATE TABLE reg_retail_movement (
     recorder_id  bigint    NOT NULL REFERENCES document(id) ON DELETE CASCADE,
@@ -189,7 +189,7 @@ CREATE TABLE reg_retail_movement (
     loss         numeric(15,2) NOT NULL DEFAULT 0,
     PRIMARY KEY (recorder_id, line_no)
 );
-CREATE INDEX reg_retail_movement_dims ON reg_retail_movement (organization_id, warehouse_id, period);
+CREATE INDEX reg_retail_movement_dims ON reg_retail_movement (organization_id, warehouse_id, product_id, period);
 
 -- Итоги регистра по месяцам: приход и расход за месяц по организации, складу и товару.
 -- Обновляются в той же транзакции, что и движения. Позволяют получить остаток

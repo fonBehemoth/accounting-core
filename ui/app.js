@@ -728,9 +728,9 @@ async function balancesScreen(params) {
     h("p", { class: "muted" }, "Стоимость — в основной валюте, по себестоимости отдельно для каждой организации и склада. " +
       "У организаций с методом «По цене продажи» — в ценах продажи (с НДС); их себестоимость — в таблице ниже."),
     retail.length ? h("div", {}, h("h2", {}, "Торговая наценка (метод «По цене продажи»)"),
-      h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", { class: "num" }, "В ценах продажи"),
+      h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "В ценах продажи"),
         h("th", { class: "num" }, "НДС в них"), h("th", { class: "num" }, "Наценка"), h("th", { class: "num" }, "Себестоимость")),
-        retail.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse),
+        retail.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
           h("td", { class: "num" }, fmtMoney(r.retail)), h("td", { class: "num" }, fmtMoney(r.vat)),
           h("td", { class: "num" }, fmtMoney(r.margin)), h("td", { class: "num" }, fmtMoney(r.cost)))))) : "",
   );

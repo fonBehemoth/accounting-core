@@ -11,7 +11,7 @@
 - по цене продажи (retail): ресурс «стоимость» ведётся в ценах продажи (с НДС), расход списывает
   продажную стоимость по средней; наценка и НДС в продажной стоимости — в регистре
   «Торговая наценка» (reg_retail_movement), на расход они распределяются по среднему проценту
-  наценки склада за месяц (recalc_retail).
+  наценки товара на складе за месяц (recalc_retail).
 Если списывается весь остаток (вся партия) — списывается вся его стоимость (без копеек «в хвосте»).
 При изменении задним числом стоимость всех более поздних расходов пересчитывается.
 
@@ -88,19 +88,12 @@ def lock_dims(conn, keys) -> None:
     не спишут один и тот же остаток. Ключ — одно 64-битное число (хеш); он не пересекается
     с ключами дней и нумерации, у которых два числа. Совпадение хешей лишь заставит подождать.
     """
-    keys = list(keys)
-    hashes = {_dim_hash(k) for k in keys}
-    # Наценка в рознице считается по складу целиком: склад организации-розницы блокируется весь.
-    orgs = list({k[0] for k in keys})
-    if orgs:
-        retail = {r["id"] for r in conn.execute(
-            "SELECT id FROM catalog_organization WHERE id = ANY(%s) AND cost_method = 'retail'", (orgs,))}
-        hashes |= {_dim_hash(("retail", k[0], k[1])) for k in keys if k[0] in retail}
-    for h in sorted(hashes):
+    hashes = sorted({_dim_hash(k) for k in keys})
+    for h in hashes:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (h,))
 
 
-def _dim_hash(key: tuple) -> int:
+def _dim_hash(key: Key) -> int:
     digest = hashlib.blake2b(f"stock:{key[0]}:{key[1]}:{key[2]}".encode(), digest_size=8).digest()
     return int.from_bytes(digest, "big", signed=True)
 
@@ -215,11 +208,10 @@ def recalc_costs(conn, affected: dict[Key, date]) -> None:
         "SELECT id, cost_method FROM catalog_organization WHERE id = ANY(%s)",
         (list({k[0] for k in affected}),)).fetchall()}
     changes = []  # (recorder_id, line_no, новая стоимость, разница, месяц, ключ)
-    retail: dict = {}  # (организация, склад) -> с какого дня пересчитать наценку
+    retail = []  # сочетания организаций «по цене продажи»: после стоимости пересчитать наценку
     for key, since in affected.items():
         if methods[key[0]] == "retail":
-            wh = (key[0], key[1])
-            retail[wh] = min(retail.get(wh, since), since)
+            retail.append((key, since))
         qty, amt = _opening(conn, key, since)
         fifo = methods[key[0]] == "fifo"
         layers = _fifo_opening(conn, key, since, qty, amt) if fifo else None
@@ -250,8 +242,8 @@ def recalc_costs(conn, affected: dict[Key, date]) -> None:
                                 _first_of_month(r["period"]), key))
     if changes:
         _apply_cost_changes(conn, changes)
-    for (org, wh), since in sorted(retail.items()):
-        recalc_retail(conn, org, wh, since)
+    for key, since in sorted(retail):
+        recalc_retail(conn, key, since)
 
 
 def _apply_cost_changes(conn, changes: list) -> None:
@@ -267,33 +259,35 @@ def _apply_cost_changes(conn, changes: list) -> None:
             [(delta, *key, month) for (key, month), delta in deltas.items() if delta])
 
 
-def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) -> None:
-    """Распределяет НДС и наценку на расход склада организации-розницы, с месяца дня since.
+def recalc_retail(conn, key: Key, since: date) -> None:
+    """Распределяет НДС и наценку на расход товара организации-розницы на складе, с месяца дня since.
 
-    Средний процент наценки — за месяц по складу целиком (П(С)БУ 9, п. 21):
+    Средний процент наценки — за месяц по складу и товару (П(С)БО 9, п. 21; решение Андрея 10.12.2026 —
+    по каждому товару, чтобы себестоимость продажи была точной):
       (наценка на начало месяца + наценка поступивших) / (продажная стоимость на начало + поступивших).
     Настройка организации margin_includes_vat:
     - да: процент считается от продажной стоимости с НДС, НДС входит в наценку;
       НДС из списанной наценки выделяется пропорционально;
     - нет: НДС в продажной стоимости расхода считается по ставке строки, а процент наценки —
       от продажной стоимости без НДС.
-    Если за месяц склад продан целиком — списываются вся наценка и весь НДС (без копеек в хвосте).
-    Вызывающий код должен заранее заблокировать склад (lock_dims).
+    Если за месяц товар продан целиком — списываются вся его наценка и весь НДС (без копеек в хвосте).
+    Вызывающий код должен заранее заблокировать сочетание (lock_dims).
     """
     decimals = _money_decimals(conn)
-    unit = Decimal(1).scaleb(-decimals)
     month = _first_of_month(since)
-    includes_vat = conn.execute("SELECT margin_includes_vat FROM catalog_organization WHERE id = %s",
-                                (organization_id,)).fetchone()["margin_includes_vat"]
+    org = conn.execute("SELECT margin_includes_vat, vat_payer FROM catalog_organization WHERE id = %s",
+                       (key[0],)).fetchone()
+    params = {"o": key[0], "w": key[1], "p": key[2], "m": month}
     opening = conn.execute(
         """
         SELECT coalesce((SELECT sum(receipt_amount - expense_amount) FROM reg_stock_totals
-                         WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND month < %(m)s), 0) AS b,
+                         WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND product_id = %(p)s
+                           AND month < %(m)s), 0) AS b,
                coalesce(sum(CASE kind WHEN 'expense' THEN -vat ELSE vat END), 0) AS v,
                coalesce(sum(CASE kind WHEN 'expense' THEN -margin ELSE margin END), 0) AS m
-        FROM reg_retail_movement WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND period < %(m)s
-        """, {"o": organization_id, "w": warehouse_id, "m": month}).fetchone()
-    b0, v0, m0 = Decimal(opening["b"]), Decimal(opening["v"]), Decimal(opening["m"])
+        FROM reg_retail_movement
+        WHERE organization_id = %(o)s AND warehouse_id = %(w)s AND product_id = %(p)s AND period < %(m)s
+        """, params).fetchone()
     rows = conn.execute(
         """
         SELECT r.recorder_id, r.line_no, r.period, r.kind, r.vat, r.margin, s.amount AS retail,
@@ -307,11 +301,21 @@ def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) ->
         LEFT JOIN catalog_vat_rate lr ON lr.id = l.vat_rate_id
         LEFT JOIN catalog_vat_rate pr ON pr.id = p.vat_rate_id
         LEFT JOIN catalog_vat_rate dr ON dr.is_default
-        WHERE r.organization_id = %s AND r.warehouse_id = %s AND r.period >= %s
+        WHERE r.organization_id = %(o)s AND r.warehouse_id = %(w)s AND r.product_id = %(p)s AND r.period >= %(m)s
         ORDER BY r.period, r.recorder_id, r.line_no
-        """, (organization_id, warehouse_id, month)).fetchall()
-    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
-                         (organization_id,)).fetchone()["vat_payer"]
+        """, params).fetchall()
+    updates = _retail_group(rows, Decimal(opening["b"]), Decimal(opening["v"]), Decimal(opening["m"]),
+                            org["margin_includes_vat"], org["vat_payer"], decimals)
+    if updates:
+        with conn.cursor() as cur:
+            cur.executemany("UPDATE reg_retail_movement SET vat = %s, margin = %s "
+                            "WHERE recorder_id = %s AND line_no = %s", updates)
+
+
+def _retail_group(rows, b0: Decimal, v0: Decimal, m0: Decimal, includes_vat: bool, payer: bool,
+                  decimals: int) -> list[tuple]:
+    """Месяц за месяцем по одному товару склада: НДС и наценка строк расхода. Возвращает изменения."""
+    unit = Decimal(1).scaleb(-decimals)
     by_month: dict[date, list] = {}
     for r in rows:
         by_month.setdefault(_first_of_month(r["period"]), []).append(r)
@@ -347,10 +351,7 @@ def recalc_retail(conn, organization_id: int, warehouse_id: int, since: date) ->
         b0 = bt - b_out
         v0 = vt - sum(vats, Decimal(0))
         m0 = mt - sum(margins, Decimal(0))
-    if updates:
-        with conn.cursor() as cur:
-            cur.executemany("UPDATE reg_retail_movement SET vat = %s, margin = %s "
-                            "WHERE recorder_id = %s AND line_no = %s", updates)
+    return updates
 
 
 def _ratio(numerator: Decimal, denominator: Decimal, unit: Decimal) -> Decimal:
@@ -361,12 +362,12 @@ def _ratio(numerator: Decimal, denominator: Decimal, unit: Decimal) -> Decimal:
 
 def retail_balances(conn, on: date | None = None, organization_id: int | None = None,
                     warehouse_id: int | None = None) -> list[dict]:
-    """Розница: по складам организаций «по цене продажи» на конец дня on (None — все движения):
+    """Розница: по складам и товарам организаций «по цене продажи» на конец дня on (None — все движения):
     продажная стоимость, НДС в ней, торговая наценка и себестоимость (= стоимость − НДС − наценка)."""
     limit = _limit(on, END_OF_DAY)
     rows = conn.execute(
         """
-        SELECT s.organization_id, s.warehouse_id,
+        SELECT s.organization_id, s.warehouse_id, s.product_id,
                sum(CASE s.movement WHEN 'receipt' THEN s.amount ELSE -s.amount END) AS retail,
                sum(CASE r.kind WHEN 'expense' THEN -r.vat ELSE r.vat END) AS vat,
                sum(CASE r.kind WHEN 'expense' THEN -r.margin ELSE r.margin END) AS margin
@@ -375,7 +376,7 @@ def retail_balances(conn, on: date | None = None, organization_id: int | None = 
         WHERE (%(lim)s::date IS NULL OR r.period < %(lim)s)
           AND (%(o)s::bigint IS NULL OR r.organization_id = %(o)s)
           AND (%(w)s::bigint IS NULL OR r.warehouse_id = %(w)s)
-        GROUP BY 1, 2 ORDER BY 1, 2
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
         """, {"lim": limit, "o": organization_id, "w": warehouse_id}).fetchall()
     result = []
     for r in rows:

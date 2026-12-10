@@ -56,12 +56,14 @@ def test_receipt_at_sale_price(conn, shop):
     assert (row["retail"], row["vat"], row["margin"], row["cost"]) == (720, 120, 120, 480)
 
 
-def test_average_margin_by_warehouse(conn, shop):
+def test_margin_per_product(conn, shop):
     receive(conn, shop, 1, 10, 80)                    # кофе: наценка 200
     receive(conn, shop, 1, 10, 50, product="tea")     # чай: 600, НДС 100, наценка 0
     i = issue(conn, shop, 2, 5)
-    # Процент по складу: 200 / (1800 − 300); наценка (600 − 100) × 200 / 1500 = 66.67.
-    assert line(conn, i) == (D("600.00"), D("100.00"), D("66.67"), D("433.33"))
+    # Процент по товару: наценка чая на кофе не влияет — себестоимость ровно закупочная.
+    # (При общем проценте по складу было бы 433.33.)
+    assert line(conn, i) == (D("600.00"), D("100.00"), D("100.00"), D("400.00"))
+    assert [r["product_id"] for r in reg.retail_balances(conn)] == [shop["coffee"], shop["tea"]]
 
 
 def test_margin_with_or_without_vat(conn, data):
@@ -81,11 +83,8 @@ def test_margin_with_or_without_vat(conn, data):
         i = docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 5)], post=True,
                                  organization_id=org)
         results[includes_vat] = line(conn, i)
-    # Чай 7%: НДС 39.25, наценка 60.75. Без НДС в наценке: НДС строки 100,
-    # наценка 500 × 260.75 / 1560.75 = 83.53. С НДС: (НДС + наценка) 600 × 500 / 1800 = 166.67,
-    # из неё НДС 600 × 239.25 / 1800 = 79.75.
-    assert results[False] == (D("600.00"), D("100.00"), D("83.53"), D("416.47"))
-    assert results[True] == (D("600.00"), D("79.75"), D("86.92"), D("433.33"))
+    # Процент по каждому товару с одной ставкой НДС: оба варианта дают одну себестоимость.
+    assert results[False] == results[True] == (D("600.00"), D("100.00"), D("100.00"), D("400.00"))
 
 
 def test_sold_out_takes_all_margin(conn, shop):
@@ -102,8 +101,9 @@ def test_backdated_receipt_changes_margin_of_month(conn, shop):
     receive(conn, shop, 1, 10, 80)
     i = issue(conn, shop, 3, 5)
     assert line(conn, i)[3] == D("400.00")
-    t = receive(conn, shop, 2, 10, 50, product="tea")      # задним числом, тот же месяц
-    assert line(conn, i)[3] == D("433.33")
+    t = receive(conn, shop, 2, 10, 100)                     # задним числом, тот же месяц: наценка 0
+    # Месяц: продажная 2400, НДС 400, наценка 200 → процент 200 / 2000; наценка расхода 500 × 0.1 = 50.
+    assert line(conn, i)[3] == D("450.00")
     docs.unpost(conn, t)
     assert line(conn, i)[3] == D("400.00")
 
@@ -111,11 +111,11 @@ def test_backdated_receipt_changes_margin_of_month(conn, shop):
 def test_next_month_uses_closing_balance(conn, shop):
     receive(conn, shop, 1, 10, 80)
     receive(conn, shop, 1, 10, 50, product="tea")
-    issue(conn, shop, 2, 5)                                 # остаток: 1200, НДС 200, наценка 133.33
-    i = docs.create_document(conn, ISSUE, None, date_(2027, 1, 5), shop["main"], [Line(shop["tea"], 10)],
+    issue(conn, shop, 2, 4)                                 # кофе на конец года: 720, НДС 120, наценка 120
+    i = docs.create_document(conn, ISSUE, None, date_(2027, 1, 5), shop["main"], [Line(shop["coffee"], 3)],
                              post=True)
-    # Январь: процент 133.33 / 1000; чай 600: НДС 100, наценка 500 × 133.33 / 1000 = 66.67.
-    assert line(conn, i) == (D("600.00"), D("100.00"), D("66.67"), D("433.33"))
+    # Январь: процент 120 / 600 от остатка на начало; 3 шт: 360, НДС 60, наценка 300 × 0.2 = 60.
+    assert line(conn, i) == (D("360.00"), D("60.00"), D("60.00"), D("240.00"))
 
 
 def date_(y, m, dd):

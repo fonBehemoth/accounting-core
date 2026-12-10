@@ -328,6 +328,8 @@ class RetailRow(BaseModel):
     organization: str
     warehouse_id: int
     warehouse: str
+    product_id: int
+    product: str
     retail: Decimal  # продажная стоимость остатка (с НДС)
     vat: Decimal     # НДС в ней
     margin: Decimal  # торговая наценка
