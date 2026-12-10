@@ -243,6 +243,7 @@ class Document(BaseModel):
     prices_include_vat: bool
     amount: Decimal | None
     vat_amount: Decimal | None
+    previous_number: str | None = None  # номер до переноса в другой год
     supplier_doc_number: str | None = None
     supplier_doc_date: date | None = None
     lines: list[Line]

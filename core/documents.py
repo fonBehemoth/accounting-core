@@ -72,7 +72,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
                     currency_id: int | None = None, prices_include_vat: bool | None = None,
                     supplier_doc_number: str | None = None, supplier_doc_date: date | None = None,
                     confirm_duplicate: bool = False) -> int:
-    """Создаёт документ. Номер присваивается автоматически: КЛ-ПР-000001, КЛ-РС-000001...
+    """Создаёт документ. Номер присваивается автоматически: КЛ-ПН-2026-000001, КЛ-ВН-2026-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
     counterparty_id — поставщик (поступление) или покупатель (реализация); в этих видах обязателен,
@@ -104,7 +104,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
         if number:
             numbering.register_number(conn, number)
         else:
-            number = numbering.next_number(conn, doc_type, org["prefix"])
+            number = numbering.next_number(conn, doc_type, org["prefix"], doc_date.year)
         try:
             with conn.transaction():
                 doc_id = conn.execute(
@@ -154,6 +154,13 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
             "UPDATE document SET doc_date = %s, warehouse_id = %s, day_order = %s WHERE id = %s",
             (new_date, warehouse_id or doc["warehouse_id"], day_order, doc_id),
         )
+        if new_date.year != doc["doc_date"].year:
+            # Перенос в другой год — новый номер этого года; прежний сохраняется в документе.
+            org = _organization(conn, doc["organization_id"])
+            conn.execute(
+                "UPDATE document SET number = %s, previous_number = %s WHERE id = %s",
+                (numbering.next_number(conn, doc["doc_type"], org["prefix"], new_date.year),
+                 doc["number"], doc_id))
         if new_date.date() != old_day:
             # Сжатие номеров старого дня: относительный порядок не меняется, проверка не нужна.
             conn.execute(
@@ -293,7 +300,7 @@ def list_documents(conn, start: date, end: date, doc_type: str | None = None) ->
     """Документы за дни с start по end включительно, в порядке «день, номер в дне»."""
     return conn.execute(
         """
-        SELECT d.id, d.doc_type, d.number, d.doc_date, d.doc_day, d.day_order, d.posted, d.deletion_mark,
+        SELECT d.id, d.doc_type, d.number, d.previous_number, d.doc_date, d.doc_day, d.day_order, d.posted, d.deletion_mark,
                d.warehouse_id, w.name AS warehouse, d.organization_id, o.name AS organization,
                d.counterparty_id, c.name AS counterparty, d.amount, d.vat_amount, cur.code AS currency,
                (SELECT sum(quantity) FROM document_line l WHERE l.document_id = d.id) AS quantity

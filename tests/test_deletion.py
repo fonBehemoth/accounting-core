@@ -74,7 +74,7 @@ def test_delete_marked_document_compacts_day_and_keeps_numbers(conn, data):
     assert [(r["id"], r["day_order"]) for r in docs.list_day(conn, day(1))] == [(first, 1), (third, 2)]
     # Номер удалённого документа повторно не выдаётся.
     new = receipt(conn, data, 2, 1, post=False)
-    assert docs.get_document(conn, new)["number"] == "КЛ-ОП-000004"
+    assert docs.get_document(conn, new)["number"] == "КЛ-ОП-2026-000004"
 
 
 def test_only_marked_document_can_be_deleted(conn, data):
@@ -131,7 +131,7 @@ def test_delete_marked_keeps_referenced_items(conn, data):
     assert [o["id"] for o in result["deleted"]] == [data["coffee"]]
     [kept] = result["kept"]
     assert kept["id"] == data["tea"]
-    assert "Оприходование товаров КЛ-ОП-000001 от 01.12.2026" in kept["reason"]
+    assert "Оприходование товаров КЛ-ОП-2026-000001 от 01.12.2026" in kept["reason"]
     assert [p["id"] for p in catalogs.list_products(conn)] == [data["tea"]]
 
 
@@ -153,7 +153,7 @@ def test_list_marked_shows_documents_first(conn, data):
     deletion.set_mark(conn, "document", doc, True)
     marked = deletion.list_marked(conn)
     assert [(o["kind"], o["name"]) for o in marked] == [
-        ("document", "Оприходование товаров КЛ-ОП-000001 от 01.12.2026"), ("product", "Coffee beans 1 kg")]
+        ("document", "Оприходование товаров КЛ-ОП-2026-000001 от 01.12.2026"), ("product", "Coffee beans 1 kg")]
 
 
 def test_lists_show_mark(conn, data):

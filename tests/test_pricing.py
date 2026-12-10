@@ -156,4 +156,4 @@ def test_preview_does_not_save_or_take_number(conn, data, sup):
     assert doc["id"] is None and doc["amount"] == D(36)
     assert docs.list_documents(conn, date(2026, 12, 1), date(2026, 12, 31)) == []
     real = purchase(conn, data, sup, [Line(data["coffee"], 1, 10)])
-    assert docs.get_document(conn, real)["number"] == "КЛ-ПН-000001"
+    assert docs.get_document(conn, real)["number"] == "КЛ-ПН-2026-000001"

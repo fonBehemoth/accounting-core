@@ -44,10 +44,10 @@ def test_document_lifecycle_and_auto_number(client, ids):
     r = doc(client, ids, "receipt", 1, 10)
     assert r.status_code == 201
     d = r.json()
-    assert d["number"] == "КЛ-ОП-000001" and d["posted"] and d["day_order"] == 1
+    assert d["number"] == "КЛ-ОП-2026-000001" and d["posted"] and d["day_order"] == 1
     assert d["lines"][0]["product"] == "Coffee beans 1 kg"
-    assert doc(client, ids, "receipt", 1, 1).json()["number"] == "КЛ-ОП-000002"
-    assert doc(client, ids, "issue", 2, 1).json()["number"] == "КЛ-СП-000001"
+    assert doc(client, ids, "receipt", 1, 1).json()["number"] == "КЛ-ОП-2026-000002"
+    assert doc(client, ids, "issue", 2, 1).json()["number"] == "КЛ-СП-2026-000001"
 
     assert client.post(f"/api/documents/{d['id']}/unpost").json()["posted"] is False
     assert client.post(f"/api/documents/{d['id']}/post").json()["posted"] is True
@@ -58,14 +58,14 @@ def test_document_lifecycle_and_auto_number(client, ids):
 
 def test_negative_balance_returns_409_with_details(client, ids):
     doc(client, ids, "receipt", 1, 10)
-    doc(client, ids, "issue", 20, 8)  # КЛ-СП-000001
+    doc(client, ids, "issue", 20, 8)  # КЛ-СП-2026-000001
     r = doc(client, ids, "issue", 10, 3)
     assert r.status_code == 409
     body = r.json()
     assert body["error"] == "negative_balance"
-    assert body["shortages"][0]["number"] == "КЛ-СП-000001"
+    assert body["shortages"][0]["number"] == "КЛ-СП-2026-000001"
     assert body["shortages"][0]["balance"] == "-1.000"
-    assert "Списание КЛ-СП-000001" in body["message"]
+    assert "Списание КЛ-СП-2026-000001" in body["message"]
 
 
 def test_balances_turnovers_and_day_list(client, ids):
@@ -115,7 +115,7 @@ def test_number_cannot_be_set_through_api(client, ids):
     r = client.post("/api/documents", json={
         "doc_type": "receipt", "number": "MY-1", "doc_date": "2026-12-01", "warehouse_id": ids["wh"],
         "lines": [{"product_id": ids["coffee"], "quantity": "1", "price": "10"}]})
-    assert r.json()["number"] == "КЛ-ОП-000001"  # лишнее поле игнорируется
+    assert r.json()["number"] == "КЛ-ОП-2026-000001"  # лишнее поле игнорируется
 
 
 def test_organizations_api(client):
@@ -134,7 +134,7 @@ def test_organizations_api(client):
             "lines": [{"product_id": p, "quantity": "1", "price": "10"}]}
     assert client.post("/api/documents", json=body).status_code == 400
     d = client.post("/api/documents", json={**body, "organization_id": b["id"]}).json()
-    assert d["number"] == f"{b['prefix']}-ОП-000001" and d["organization"] == "Daniel Keller FOP"
+    assert d["number"] == f"{b['prefix']}-ОП-2026-000001" and d["organization"] == "Daniel Keller FOP"
     locked = client.put(f"/api/organizations/{b['id']}", json={"name": "Daniel Keller FOP", "prefix": "ДКФ"})
     assert locked.status_code == 400 and "не может быть изменён" in locked.json()["message"]
     renamed = client.put(f"/api/organizations/{b['id']}", json={"name": "Daniel Keller"})
@@ -160,7 +160,7 @@ def test_counterparties_api_and_document_counterparty(client, ids):
     no_cp = client.post("/api/documents", json=body)
     assert no_cp.status_code == 400 and "поставщика" in no_cp.json()["message"]
     d = client.post("/api/documents", json={**body, "counterparty_id": cid}).json()
-    assert d["counterparty"] == "Clara Dubois Supplies" and d["number"] == "КЛ-ПН-000001"
+    assert d["counterparty"] == "Clara Dubois Supplies" and d["number"] == "КЛ-ПН-2026-000001"
     lst = client.get("/api/documents", params={"start": "2026-12-01", "end": "2026-12-01"}).json()
     assert lst[0]["counterparty"] == "Clara Dubois Supplies"
     # Изменение без поля контрагента его не трогает; очистить в поступлении нельзя.

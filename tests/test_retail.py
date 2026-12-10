@@ -159,7 +159,7 @@ def test_revaluation_rules(conn, shop):
     num = docs.get_document(conn, docs.create_document(
         conn, REVALUATION, None, d(5), shop["main"], [Line(shop["coffee"], 1, 90, old_price=120)],
         organization_id=shop["org"]))["number"]
-    assert num == "КЛ-ПЦ-000001"
+    assert num == "КЛ-ПЦ-2026-000001"
 
 
 def test_receipt_needs_sale_price(conn, shop):

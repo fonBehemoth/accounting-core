@@ -96,10 +96,10 @@ def test_counterparty_required_in_purchase_and_sale(conn, data):
             docs.create_document(conn, kind, None, d(1), data["main"], [Line(data["coffee"], 1)])
     doc = docs.create_document(conn, PURCHASE, None, d(1), data["main"], [Line(data["coffee"], 5, 10)],
                                post=True, counterparty_id=sup)
-    assert docs.get_document(conn, doc)["number"] == "КЛ-ПН-000001"
+    assert docs.get_document(conn, doc)["number"] == "КЛ-ПН-2026-000001"
     sale = docs.create_document(conn, SALE, None, d(2), data["main"], [Line(data["coffee"], 2, 10)],
                                 post=True, counterparty_id=sup)
-    assert docs.get_document(conn, sale)["number"] == "КЛ-ВН-000001"
+    assert docs.get_document(conn, sale)["number"] == "КЛ-ВН-2026-000001"
     with pytest.raises(DocumentError, match="обязателен"):
         docs.update_document(conn, doc, counterparty_id=None)
 

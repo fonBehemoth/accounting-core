@@ -154,7 +154,7 @@ async function organizationsScreen() {
   });
   app.replaceChildren(
     h("h1", {}, "Организации"),
-    h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПР-000015). " +
+    h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПН-2026-000015). " +
       "Программа предлагает его по названию; после первого документа изменить префикс нельзя."),
     h("div", { class: "toolbar" }, name, prefix, h("button", { class: "primary", onclick: add }, "Добавить")),
     h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, "Себестоимость"), h("th", {}, ""), h("th", {}, "")), rows),
@@ -487,7 +487,7 @@ async function documentScreen(id, newType) {
   // Себестоимость расхода видна у проведённой реализации и списания.
   const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type);
 
-  const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true });
+  const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true, title: doc.previous_number ? `Прежний номер: ${doc.previous_number}` : "" });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
   // Организацию после записи изменить нельзя: от неё зависит номер документа.
   const org = h("select", { disabled: !!id },
@@ -662,7 +662,8 @@ async function documentScreen(id, newType) {
       id ? statusBadge(doc) : ""),
     marked ? h("p", { class: "notice" }, "Документ помечен на удаление: его нельзя изменить или провести. " +
       "Снимите пометку, чтобы работать с ним, или удалите его в разделе «Удаление помеченных».") : "",
-    id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}`) : "",
+    id ? h("p", { class: "muted" }, `№ ${doc.day_order} в дне ${fmtDate(doc.doc_day)}` +
+      (doc.previous_number ? `. Прежний номер: ${doc.previous_number} (документ перенесён в другой год)` : "")) : "",
     h("div", { class: "toolbar" }, field("Номер", number), field("Организация", org), field("Дата", date),
       cpLabel ? field(cpLabel, cp) : "", field("Склад", wh),
       isPurchase ? [field("№ документа поставщика", supNumber), field("от", supDate)] : "",

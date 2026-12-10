@@ -483,7 +483,7 @@ def test_organizations_have_separate_stock_on_shared_warehouse(conn, data):
         docs.create_document(conn, ISSUE, None, d(2), data["main"], [Line(data["coffee"], 1)],
                              post=True, organization_id=other)
     s = e.value.shortages[0]
-    assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-СП-000001"
+    assert s["organization"] == "Dubois Trade" and s["number"] == "ДТ-СП-2026-000001"
     assert "Организация «Dubois Trade»" in str(e.value)
 
     docs.create_document(conn, RECEIPT, None, d(2), data["main"], [Line(data["coffee"], 4, 10)],

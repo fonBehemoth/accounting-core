@@ -62,7 +62,7 @@ CREATE TABLE catalog_warehouse (
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
--- Справочник «Организации». Префикс организации входит в номера её документов (КЛ-ПР-000015).
+-- Справочник «Организации». Префикс организации входит в номера её документов (КЛ-ПН-2026-000015).
 -- Префикс уникален; после первого документа организации не меняется (проверяет ядро).
 CREATE TABLE catalog_organization (
     id          bigserial PRIMARY KEY,
@@ -101,6 +101,7 @@ CREATE TABLE document (
     -- revaluation — переоценка товаров в рознице (метод «по цене продажи», без контрагента).
     doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('purchase', 'sale', 'receipt', 'issue', 'revaluation')),
     number      varchar(30) NOT NULL,
+    previous_number varchar(30),  -- номер до переноса документа в другой год
     organization_id bigint  NOT NULL REFERENCES catalog_organization(id),
     counterparty_id bigint  REFERENCES catalog_counterparty(id),  -- поставщик / покупатель
     CONSTRAINT document_counterparty_by_type CHECK (
