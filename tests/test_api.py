@@ -196,3 +196,19 @@ def test_deletion_marks(client, ids):
     assert [m["id"] for m in result["deleted"]] == [d2["id"]]
     assert result["kept"][0]["id"] == ids["coffee"] and "используется" in result["kept"][0]["reason"]
     assert client.get(f"/api/documents/{d2['id']}").status_code == 404
+
+
+def test_currencies_and_rates(client):
+    [base] = client.get("/api/currencies").json()
+    assert base["code"] == "UAH" and base["is_base"] is True
+    r = client.post("/api/currencies", json={"code": "eur"})
+    assert r.status_code == 201 and r.json()["name"] == "Евро"
+    eur = r.json()["id"]
+    assert client.post("/api/currencies", json={"code": "EUR"}).status_code == 400
+    rates = client.post(f"/api/currencies/{eur}/rates", json={"rate_date": "2026-12-01", "rate": "48.1"}).json()
+    assert rates == [{"rate_date": "2026-12-01", "rate": "48.100000", "multiplicity": 1}]
+    assert client.get("/api/currencies").json()[1]["last_rate"] == "48.100000"
+    assert client.post(f"/api/currencies/{base['id']}/rates",
+                       json={"rate_date": "2026-12-01", "rate": "1"}).status_code == 400
+    assert client.delete(f"/api/currencies/{eur}/rates/2026-12-01").status_code == 204
+    assert client.post(f"/api/currencies/{eur}/mark", json={"mark": True}).status_code == 204

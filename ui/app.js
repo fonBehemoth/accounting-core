@@ -187,6 +187,69 @@ async function counterpartiesScreen() {
   );
 }
 
+// ---------- Валюты ----------
+
+const fmtRate = r => Number(r).toLocaleString("ru-RU", { maximumFractionDigits: 6 });
+
+async function currenciesScreen() {
+  const items = await api("GET", "/api/currencies");
+  const base = items.find(c => c.is_base);
+  const code = h("input", { placeholder: "Код (EUR)", size: 8, maxlength: 3 });
+  const name = h("input", { placeholder: "Наименование — для известных кодов подставится само", size: 50 });
+  const add = () => guarded(async () => {
+    await api("POST", "/api/currencies", { code: code.value, name: name.value || null });
+    route();
+  });
+  const rows = items.map(c => {
+    const n = h("input", { value: c.name, size: 30 });
+    const save = () => guarded(async () => { await api("PUT", `/api/currencies/${c.id}`, { name: n.value }); route(); });
+    const rate = c.is_base ? "1 (основная валюта)"
+      : c.last_rate ? `${fmtRate(c.last_rate)} ${base.code} за ${c.last_multiplicity} ${c.code} с ${fmtDate(c.last_rate_date)}`
+      : "курс не введён";
+    return h("tr", { class: c.deletion_mark ? "marked" : "" },
+      h("td", {}, c.is_base ? h("strong", {}, c.code) : h("a", { href: `#/currency/${c.id}` }, c.code)),
+      h("td", {}, n), h("td", { class: "num" }, c.decimals), h("td", {}, rate),
+      h("td", {}, h("button", { onclick: save }, "Сохранить"), " ",
+        c.is_base ? "" : h("button", { onclick: () => location.hash = `#/currency/${c.id}` }, "Курсы"), " ",
+        c.is_base ? "" : markButton("currencies", c)));
+  });
+  app.replaceChildren(
+    h("h1", {}, "Валюты"),
+    h("p", { class: "muted" }, `Основная валюта учёта — ${base.code} (${base.name}). Она задаётся страной установки; ` +
+      "себестоимость и остатки всегда считаются в ней. Курс, введённый на дату, действует до следующей даты с курсом."),
+    h("div", { class: "toolbar" }, code, name, h("button", { class: "primary", onclick: add }, "Добавить")),
+    h("table", {}, h("tr", {}, h("th", {}, "Код"), h("th", {}, "Наименование"), h("th", { class: "num" }, "Знаков"),
+      h("th", {}, "Последний курс"), h("th", {}, "")), rows),
+  );
+}
+
+async function currencyRatesScreen(id) {
+  const [items, rates] = await Promise.all([api("GET", "/api/currencies"), api("GET", `/api/currencies/${id}/rates`)]);
+  const c = items.find(x => x.id === id);
+  const base = items.find(x => x.is_base);
+  const date = h("input", { type: "date", value: today() });
+  const rate = h("input", { type: "number", step: "0.000001", min: "0", placeholder: "Курс" });
+  const mult = h("input", { type: "number", min: "1", value: 1, size: 5 });
+  const add = () => guarded(async () => {
+    if (!(Number(rate.value) > 0)) throw new Error("Укажите курс больше нуля");
+    await api("POST", `/api/currencies/${id}/rates`, { rate_date: date.value, rate: rate.value, multiplicity: Number(mult.value) });
+    route();
+  });
+  const del = r => () => guarded(async () => { await api("DELETE", `/api/currencies/${id}/rates/${r.rate_date}`); route(); });
+  app.replaceChildren(
+    h("h1", {}, `Курсы ${c.code} — ${c.name}`),
+    h("p", { class: "muted" }, `Сколько ${base.code} стоят указанное количество ${c.code}. ` +
+      "Если на дату курс уже есть, он будет исправлен."),
+    h("div", { class: "toolbar" }, field("Дата", date), field(`Курс, ${base.code}`, rate), field(`За сколько ${c.code}`, mult),
+      h("button", { class: "primary", onclick: add }, "Записать курс"),
+      h("button", { onclick: () => location.hash = "#/currencies" }, "Назад")),
+    h("table", {}, h("tr", {}, h("th", {}, "Дата"), h("th", { class: "num" }, "Курс"), h("th", { class: "num" }, "Кратность"), h("th", {}, "")),
+      rates.length ? rates.map(r => h("tr", {}, h("td", {}, fmtDate(r.rate_date)), h("td", { class: "num" }, fmtRate(r.rate)),
+        h("td", { class: "num" }, r.multiplicity), h("td", {}, h("button", { onclick: del(r) }, "Удалить"))))
+        : h("tr", {}, h("td", { colspan: 4, class: "muted" }, "Курсов нет"))),
+  );
+}
+
 // ---------- Список документов ----------
 
 function statusBadge(d) {
@@ -444,7 +507,8 @@ async function route() {
   const parts = path.split("/").filter(Boolean);
   document.querySelectorAll("nav a").forEach(a =>
     a.classList.toggle("active", a.getAttribute("href").slice(2) === parts[0] ||
-      (parts[0] === "document" && a.getAttribute("href") === "#/documents")));
+      (parts[0] === "document" && a.getAttribute("href") === "#/documents") ||
+      (parts[0] === "currency" && a.getAttribute("href") === "#/currencies")));
   showError(null);
   try {
     if (parts[0] === "organizations") await organizationsScreen();
@@ -454,6 +518,8 @@ async function route() {
     else if (parts[0] === "balances") await balancesScreen(params);
     else if (parts[0] === "turnovers") await turnoversScreen(params);
     else if (parts[0] === "deletion") await deletionScreen();
+    else if (parts[0] === "currencies") await currenciesScreen();
+    else if (parts[0] === "currency") await currencyRatesScreen(Number(parts[1]));
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));
     else await documentsScreen(params);

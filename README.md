@@ -32,6 +32,7 @@
 | API | `api/` (запросы: `api/routes/`) |
 | Экраны | `ui/index.html`, `ui/app.js` |
 | Нумерация документов и префиксы | `core/numbering.py` |
+| Валюты и курсы, основная валюта страны | `core/currencies.py`, таблицы `catalog_currency`, `currency_rate` |
 | Пометка на удаление и удаление помеченных | `core/deletion.py`, поле `deletion_mark` во всех таблицах объектов |
 | Замер скорости | `tools/benchmark.py` |
 

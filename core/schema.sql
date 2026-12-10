@@ -108,6 +108,25 @@ CREATE TABLE reg_stock_totals (
 );
 CREATE INDEX reg_stock_totals_wh_pr ON reg_stock_totals (warehouse_id, product_id, month);
 
+-- Валюты. Основная валюта учёта задаётся страной установки (settings.base_currency).
+CREATE TABLE catalog_currency (
+    id       bigserial PRIMARY KEY,
+    code     char(3) NOT NULL UNIQUE,        -- ISO 4217: UAH, EUR, USD
+    name     text NOT NULL,
+    decimals smallint NOT NULL DEFAULT 2 CHECK (decimals BETWEEN 0 AND 4),
+    deletion_mark boolean NOT NULL DEFAULT false
+);
+
+-- Курсы валют к основной: rate основной валюты за multiplicity единиц валюты.
+-- Курс действует с rate_date до следующей записи.
+CREATE TABLE currency_rate (
+    currency_id  bigint NOT NULL REFERENCES catalog_currency(id) ON DELETE CASCADE,
+    rate_date    date NOT NULL,
+    rate         numeric(18,6) NOT NULL CHECK (rate > 0),
+    multiplicity integer NOT NULL DEFAULT 1 CHECK (multiplicity > 0),
+    PRIMARY KEY (currency_id, rate_date)
+);
+
 -- Настройки установки (страна и т. п.). Задаются при создании базы.
 CREATE TABLE settings (
     key   varchar(50) PRIMARY KEY,

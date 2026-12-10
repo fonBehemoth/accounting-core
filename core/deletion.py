@@ -7,7 +7,7 @@
    не ссылается. Сначала удаляются документы, затем элементы справочников. Что удалить
    нельзя — остаётся с пометкой, а в отчёте сказано почему.
 """
-from . import documents
+from . import currencies, documents
 from .errors import AccountingError
 
 # вид объекта -> (таблица, название вида, поле с наименованием)
@@ -16,6 +16,7 @@ CATALOGS = {
     "counterparty": ("catalog_counterparty", "Контрагент", "name"),
     "warehouse": ("catalog_warehouse", "Склад", "name"),
     "product": ("catalog_product", "Товар", "name"),
+    "currency": ("catalog_currency", "Валюта", "name"),
 }
 KINDS = set(CATALOGS) | {"document"}
 
@@ -42,6 +43,8 @@ def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
     if kind not in CATALOGS:
         raise DeletionError(f"Неизвестный вид объекта: {kind}")
     table, title, _ = CATALOGS[kind]
+    if kind == "currency" and mark and currencies.get_currency(conn, object_id)["is_base"]:
+        raise DeletionError("Основную валюту нельзя пометить на удаление")
     cur = conn.execute(f"UPDATE {table} SET deletion_mark = %s WHERE id = %s", (mark, object_id))
     if cur.rowcount == 0:
         raise DeletionError(f"{title} {object_id} не найден(а)")
@@ -84,7 +87,8 @@ def delete_marked(conn) -> dict:
                                (obj["id"],)).fetchone()
             if row is None or not row["deletion_mark"]:
                 continue  # пометку успели снять
-            refs = conn.execute(_REFERENCES[obj["kind"]] + " LIMIT 4", (obj["id"],)).fetchall()
+            refs = (conn.execute(_REFERENCES[obj["kind"]] + " LIMIT 4", (obj["id"],)).fetchall()
+                    if obj["kind"] in _REFERENCES else [])
             if refs:
                 kept.append({**obj, "reason": _references_text(conn, [r["id"] for r in refs])})
                 continue

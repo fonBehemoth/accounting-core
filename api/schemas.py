@@ -48,6 +48,38 @@ class Country(BaseModel):
     name: str
 
 
+class CurrencyIn(BaseModel):
+    code: str  # ISO 4217: EUR, USD
+    name: str | None = None  # для известных кодов подставляется само
+    decimals: int | None = None
+
+
+class CurrencyUpdate(BaseModel):
+    name: str
+
+
+class Currency(BaseModel):
+    id: int
+    code: str
+    name: str
+    decimals: int
+    is_base: bool  # основная валюта учёта (задаётся страной установки)
+    deletion_mark: bool
+    last_rate_date: date | None
+    last_rate: Decimal | None
+    last_multiplicity: int | None
+
+
+class RateIn(BaseModel):
+    rate_date: date
+    rate: Decimal = Field(gt=0, max_digits=18, decimal_places=6)
+    multiplicity: int = Field(default=1, gt=0)
+
+
+class Rate(RateIn):
+    pass
+
+
 class PrefixSuggestion(BaseModel):
     prefix: str
 
@@ -122,7 +154,7 @@ class MarkIn(BaseModel):
 
 
 class MarkedObject(BaseModel):
-    kind: Literal["document", "organization", "counterparty", "warehouse", "product"]
+    kind: Literal["document", "organization", "counterparty", "warehouse", "product", "currency"]
     id: int
     title: str  # вид объекта: «Документ», «Товар»...
     name: str

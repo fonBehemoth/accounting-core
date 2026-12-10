@@ -26,6 +26,7 @@ def create_schema(conn: psycopg.Connection, country: str | None = None) -> None:
         conn.execute("CREATE SCHEMA public")
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO settings (key, value) VALUES ('country', %s)", (code,))
+        _setup_currency(conn, code)
 
 
 def schema_exists(conn: psycopg.Connection) -> bool:
@@ -46,4 +47,11 @@ def init_schema(conn: psycopg.Connection, country: str | None = None) -> bool:
     with conn.transaction():
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
         conn.execute("INSERT INTO settings (key, value) VALUES ('country', %s)", (code,))
+        _setup_currency(conn, code)
     return True
+
+
+def _setup_currency(conn, country_code: str) -> None:
+    from .currencies import setup_base_currency
+    from .numbering import COUNTRIES
+    setup_base_currency(conn, COUNTRIES[country_code]["currency"])
