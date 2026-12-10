@@ -84,6 +84,11 @@ class Organization(BaseModel):
     vat_payer: bool
     cost_method: str  # average — средневзвешенная, fifo — ФИФО, retail — по цене продажи
     deletion_mark: bool
+    closed_until: date | None = None  # дата запрета изменения
+
+
+class ClosedUntilIn(BaseModel):
+    closed_until: date | None  # None — снять запрет
 
 
 class CounterpartyIn(BaseModel):

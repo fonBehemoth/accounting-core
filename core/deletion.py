@@ -44,10 +44,10 @@ class DeletionError(AccountingError):
     """Ошибка пометки или удаления."""
 
 
-def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
+def set_mark(conn, kind: str, object_id: int, mark: bool, allow_closed: bool = False) -> None:
     """Пометить объект на удаление (mark=True) или снять пометку (mark=False)."""
     if kind == "document":
-        documents.set_deletion_mark(conn, object_id, mark)
+        documents.set_deletion_mark(conn, object_id, mark, allow_closed)
         return
     if kind not in CATALOGS:
         raise DeletionError(f"Неизвестный вид объекта: {kind}")
@@ -81,7 +81,7 @@ def list_marked(conn) -> list[dict]:
     return result
 
 
-def delete_marked(conn, allowed=None) -> dict:
+def delete_marked(conn, allowed=None, allow_closed: bool = False) -> dict:
     """Удаляет помеченные объекты, на которые нет ссылок.
 
     allowed(obj) -> bool — какие объекты пользователь вправе удалять (по умолчанию все);
@@ -94,7 +94,10 @@ def delete_marked(conn, allowed=None) -> dict:
             continue
         if obj["kind"] == "document":
             try:
-                documents.delete_marked_document(conn, obj["id"])
+                documents.delete_marked_document(conn, obj["id"], allow_closed)
+            except documents.ClosedPeriodError as e:
+                kept.append({**obj, "reason": str(e)})
+                continue
             except documents.DocumentError:
                 continue  # пометку успели снять или документ уже удалён
             deleted.append(obj)

@@ -159,8 +159,15 @@ async function organizationsScreen() {
         ...(o.has_documents ? {} : { cost_method: method.value }) });
       route();
     });
+    // Дата запрета изменения: ставит и снимает тот, у кого есть право «Изменение в закрытом периоде».
+    const closedEdit = can("special.closed_period") && can("organizations.edit");
+    const closed = h("input", { type: "date", value: o.closed_until || "", disabled: !closedEdit });
+    const setClosed = () => guarded(async () => {
+      await api("PUT", `/api/organizations/${o.id}/closed-until`, { closed_until: closed.value || null }); route();
+    });
     return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
       h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method),
+      h("td", {}, closed, closedEdit ? h("button", { onclick: setClosed, title: "Пустая дата — снять запрет" }, "Установить") : ""),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
@@ -169,7 +176,7 @@ async function organizationsScreen() {
     h("p", { class: "muted" }, "Префикс стоит в начале номеров документов организации (например, КЛ-ПН-2026-000015). " +
       "Программа предлагает его по названию; после первого документа изменить префикс нельзя."),
     h("div", { class: "toolbar" }, name, prefix, h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, "Себестоимость"), h("th", {}, ""), h("th", {}, "")), rows),
+    h("table", {}, h("tr", {}, h("th", {}, "Наименование"), h("th", {}, "Префикс"), h("th", {}, "НДС"), h("th", {}, "Себестоимость"), h("th", { title: "Документы по эту дату включительно меняются только с правом «Изменение в закрытом периоде»" }, "Дата запрета изменения"), h("th", {}, ""), h("th", {}, "")), rows),
   );
 }
 
@@ -493,7 +500,9 @@ async function documentScreen(id, newType) {
     currency_id: base.id, prices_include_vat: false,
   };
   const withPrices = WITH_PRICES.includes(doc.doc_type) && can("special.see_sums");
-  const readOnly = !canEditDoc(doc.doc_type);
+  const docOrg = organizations.find(o => o.id === doc.organization_id);
+  const inClosed = !!id && docOrg && docOrg.closed_until && doc.doc_day <= docOrg.closed_until && !can("special.closed_period");
+  const readOnly = !canEditDoc(doc.doc_type) || inClosed;
   const canPost = can(`${doc.doc_type}.post`), canMark = can(`${doc.doc_type}.mark`);
   const withVat = WITH_VAT.includes(doc.doc_type);
   const isReval = doc.doc_type === "revaluation";  // строки: старая и новая цена продажи
@@ -718,11 +727,14 @@ async function documentScreen(id, newType) {
   }
   if (marked || readOnly) {  // помеченный документ или нет права изменять — только просмотр
     app.querySelectorAll("input, select, button").forEach(el => {
-      if (!["Снять пометку", "Назад", "Пометить на удаление", "Отменить проведение"].includes(el.textContent)) el.disabled = true;
+      if (!(inClosed ? ["Назад"] : ["Снять пометку", "Назад", "Пометить на удаление", "Отменить проведение"]).includes(el.textContent)) el.disabled = true;
     });
     app.querySelectorAll("button").forEach(el => { if (["+ Строка", "Удалить", "Заполнить по изменению цен"].includes(el.textContent)) el.remove(); });
   }
-  if (readOnly && !marked) {
+  if (inClosed && !marked) {
+    app.insertBefore(h("p", { class: "notice" }, `Период организации закрыт по ${fmtDate(docOrg.closed_until)}: ` +
+      "документ можно только смотреть. Изменять его может пользователь с правом «Изменение в закрытом периоде»."), app.children[1]);
+  } else if (readOnly && !marked) {
     app.insertBefore(h("p", { class: "notice" }, "Только просмотр: у вас нет права изменять " +
       `«${TYPES[doc.doc_type]}»` + (PRICED.includes(doc.doc_type) && !can("special.see_sums") ? " (в документе есть цены, а суммы вам не показываются)" : "") +
       "."), app.children[1]);

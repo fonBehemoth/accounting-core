@@ -30,7 +30,7 @@ def set_mark(collection: Literal["documents", "organizations", "counterparties",
         rights.require_scope(conn, user["scope"], doc["organization_id"], doc["warehouse_id"])
     section = doc["doc_type"] if kind == "document" else rights.MARK_SECTIONS[kind]
     rights.require(user["rights"], f"{section}.mark")
-    deletion.set_mark(conn, kind, object_id, body.mark)
+    deletion.set_mark(conn, kind, object_id, body.mark, allow_closed="special.closed_period" in user["rights"])
 
 
 @router.get("/deletion/marked", response_model=list[MarkedObject])
@@ -47,7 +47,8 @@ def delete_marked(conn=Depends(get_conn), user=Depends(current_user)):
         raise rights.RightsError("Нет права удалять помеченные объекты ни в одном разделе. "
                                  "Обратитесь к администратору")
     return deletion.delete_marked(
-        conn, allowed=lambda o: _allowed(o, user, "delete"))
+        conn, allowed=lambda o: _allowed(o, user, "delete"),
+        allow_closed="special.closed_period" in user["rights"])
 
 
 def _allowed(obj: dict, user: dict, action: str) -> bool:

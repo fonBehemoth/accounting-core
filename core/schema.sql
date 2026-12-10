@@ -72,7 +72,10 @@ CREATE TABLE catalog_organization (
     -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО,
     -- retail — по цене продажи (розница: товар учитывается в ценах продажи, наценка отдельно).
     cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo', 'retail')),
-    deletion_mark boolean NOT NULL DEFAULT false
+    deletion_mark boolean NOT NULL DEFAULT false,
+    -- Дата запрета изменения: документы по эту дату включительно меняются только с правом
+    -- «Изменение в закрытом периоде». NULL — период не закрыт.
+    closed_until date
 );
 
 -- Справочник «Контрагенты»: поставщики и покупатели (один справочник для всех ролей).

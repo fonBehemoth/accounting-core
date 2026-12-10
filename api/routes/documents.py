@@ -24,6 +24,10 @@ def _full(conn, doc_id: int, user: dict) -> dict:
     return rights.hide_document(_names(conn, docs.get_document(conn, doc_id)), user["rights"])
 
 
+def _closed(user: dict) -> bool:
+    return "special.closed_period" in user["rights"]
+
+
 def _doc_type(conn, doc_id: int, user: dict | None = None) -> str:
     """Вид документа; с user — заодно проверка доступа к его организации и складу."""
     doc = docs.get_document(conn, doc_id)
@@ -82,7 +86,7 @@ def create_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(curre
                                   prices_include_vat=body.prices_include_vat,
                                   supplier_doc_number=body.supplier_doc_number,
                                   supplier_doc_date=body.supplier_doc_date,
-                                  confirm_duplicate=body.confirm_duplicate)
+                                  confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user))
     return _full(conn, doc_id, user)
 
 
@@ -114,21 +118,21 @@ def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn), u
              if f in body.model_fields_set}
     docs.update_document(conn, doc_id, doc_date=body.doc_date, warehouse_id=body.warehouse_id,
                          lines=None if body.lines is None else _lines(body.lines),
-                         confirm_duplicate=body.confirm_duplicate, **extra)
+                         confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user), **extra)
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/post", response_model=Document)
 def post_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
-    docs.post(conn, doc_id)
+    docs.post(conn, doc_id, allow_closed=_closed(user))
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/unpost", response_model=Document)
 def unpost_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
-    docs.unpost(conn, doc_id)
+    docs.unpost(conn, doc_id, allow_closed=_closed(user))
     return _full(conn, doc_id, user)
 
 
@@ -140,5 +144,5 @@ def move_document(doc_id: int, body: MoveIn, conn=Depends(get_conn), user=Depend
     if not rights.unrestricted(user["scope"]):
         raise rights.RightsError("Переставлять документы в дне может только пользователь с доступом ко всем "
                                  "организациям и складам: в дне могут быть документы, которые вам не видны")
-    docs.move_in_day(conn, doc_id, body.position)
+    docs.move_in_day(conn, doc_id, body.position, allow_closed=_closed(user))
     return _full(conn, doc_id, user)

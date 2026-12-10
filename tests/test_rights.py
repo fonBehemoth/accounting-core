@@ -177,3 +177,17 @@ def test_access_limited_to_organization_and_warehouse(world):
     assert moved.status_code == 403 and "ко всем организациям" in moved.json()["message"]
     admin.put(f"/api/users/{me['id']}/access", json={"organizations": [], "warehouses": []})  # снова все
     assert c.get(f"/api/documents/{foreign['id']}").status_code == 200
+
+
+def test_closed_period_needs_special_right(world):
+    admin = world["admin"]  # главный бухгалтер: право «Изменение в закрытом периоде» есть
+    org = world["receipt"]["organization_id"]
+    c = world["login"]("accountant")
+    r = c.put(f"/api/organizations/{org}/closed-until", json={"closed_until": "2026-12-05"})
+    assert r.status_code == 403
+    assert admin.put(f"/api/organizations/{org}/closed-until", json={"closed_until": "2026-12-05"}).json()["closed_until"] == "2026-12-05"
+    denied = c.post(f"/api/documents/{world['sale']['id']}/unpost")
+    assert denied.status_code == 400 and "закрыт по 05.12.2026" in denied.json()["message"]
+    calc = c.post("/api/documents/calculate", json=world["body"]("sale", 1, "12"))
+    assert calc.status_code == 200  # расчёт итогов формы не меняет документы
+    assert admin.post(f"/api/documents/{world['sale']['id']}/unpost").status_code == 200

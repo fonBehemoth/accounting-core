@@ -71,7 +71,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
                     organization_id: int | None = None, counterparty_id: int | None = None,
                     currency_id: int | None = None, prices_include_vat: bool | None = None,
                     supplier_doc_number: str | None = None, supplier_doc_date: date | None = None,
-                    confirm_duplicate: bool = False) -> int:
+                    confirm_duplicate: bool = False, allow_closed: bool = False) -> int:
     """Создаёт документ. Номер присваивается автоматически: КЛ-ПН-2026-000001, КЛ-ВН-2026-000001...
 
     organization_id можно не указывать, только если в базе ровно одна организация.
@@ -100,6 +100,7 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
                 (counterparty_id,)).fetchone()["prices_include_vat"]
         register.lock_days(conn, [doc_date.date()])
         org = _organization(conn, organization_id)
+        _check_closed(conn, [org["id"]], [doc_date.date()], allow_closed)
         number = (number or "").strip()
         if number:
             numbering.register_number(conn, number)
@@ -127,7 +128,8 @@ def create_document(conn: psycopg.Connection, doc_type: str, number: str | None,
 def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
                     warehouse_id: int | None = None, lines: list[Line] | None = None,
                     counterparty_id=_UNSET, currency_id=_UNSET, prices_include_vat=_UNSET,
-                    supplier_doc_number=_UNSET, supplier_doc_date=_UNSET, confirm_duplicate: bool = False) -> None:
+                    supplier_doc_number=_UNSET, supplier_doc_date=_UNSET, confirm_duplicate: bool = False,
+                    allow_closed: bool = False) -> None:
     """Изменяет документ. Если он проведён — перепроводит.
 
     При переносе на другой день документ встаёт в конец нового дня,
@@ -136,6 +138,8 @@ def update_document(conn, doc_id: int, *, doc_date: datetime | None = None,
     with conn.transaction():
         doc = _lock(conn, doc_id, new_date=doc_date)
         _check_doc_not_marked(doc)
+        _check_closed(conn, [doc["organization_id"]], [doc["doc_day"]] + ([doc_date.date()] if doc_date else []),
+                      allow_closed)
         # Помеченные элементы справочников нельзя выбрать заново; уже выбранные остаются.
         old_products = {r["product_id"] for r in conn.execute(
             "SELECT product_id FROM document_line WHERE document_id = %s", (doc_id,)).fetchall()}
@@ -207,20 +211,22 @@ def preview(conn, doc_type: str, doc_date: datetime, warehouse_id: int, lines: l
         doc_id = create_document(conn, doc_type, None, doc_date, warehouse_id, lines,
                                  organization_id=organization_id, counterparty_id=counterparty_id,
                                  currency_id=currency_id, prices_include_vat=prices_include_vat,
-                                 confirm_duplicate=True)
+                                 confirm_duplicate=True, allow_closed=True)  # только расчёт, без записи
         doc = get_document(conn, doc_id)
     doc["id"], doc["number"] = None, ""
     return doc
 
 
-def post(conn, doc_id: int) -> None:
+def post(conn, doc_id: int, allow_closed: bool = False) -> None:
     """Провести или перепровести документ."""
     with conn.transaction():
-        _check_doc_not_marked(_lock(conn, doc_id))
+        doc = _lock(conn, doc_id)
+        _check_doc_not_marked(doc)
+        _check_closed(conn, [doc["organization_id"]], [doc["doc_day"]], allow_closed)
         _post(conn, doc_id)
 
 
-def set_deletion_mark(conn, doc_id: int, mark: bool) -> None:
+def set_deletion_mark(conn, doc_id: int, mark: bool, allow_closed: bool = False) -> None:
     """Пометить документ на удаление или снять пометку.
 
     Как в 1С: проведённый документ при пометке распроводится (движения удаляются,
@@ -228,6 +234,7 @@ def set_deletion_mark(conn, doc_id: int, mark: bool) -> None:
     """
     with conn.transaction():
         doc = _lock(conn, doc_id)
+        _check_closed(conn, [doc["organization_id"]], [doc["doc_day"]], allow_closed)
         if mark and doc["posted"]:
             try:
                 register.write_movements(conn, doc_id, [])
@@ -239,7 +246,7 @@ def set_deletion_mark(conn, doc_id: int, mark: bool) -> None:
         conn.execute("UPDATE document SET deletion_mark = %s WHERE id = %s", (mark, doc_id))
 
 
-def delete_marked_document(conn, doc_id: int) -> None:
+def delete_marked_document(conn, doc_id: int, allow_closed: bool = False) -> None:
     """Удаляет помеченный документ. Номера документов дня сдвигаются без пропусков.
 
     Номер документа повторно не выдаётся: счётчик нумерации не уменьшается.
@@ -248,20 +255,22 @@ def delete_marked_document(conn, doc_id: int) -> None:
         doc = _lock(conn, doc_id, exclusive_day=True)
         if not doc["deletion_mark"]:
             raise DocumentError("Удалить можно только документ, помеченный на удаление")
+        _check_closed(conn, [doc["organization_id"]], [doc["doc_day"]], allow_closed)
         conn.execute("DELETE FROM document WHERE id = %s", (doc_id,))
         conn.execute("UPDATE document SET day_order = day_order - 1 WHERE doc_day = %s AND day_order > %s",
                      (doc["doc_day"], doc["day_order"]))
 
 
-def unpost(conn, doc_id: int) -> None:
+def unpost(conn, doc_id: int, allow_closed: bool = False) -> None:
     """Отменить проведение: удалить движения документа."""
     with conn.transaction():
-        _lock(conn, doc_id)
+        doc = _lock(conn, doc_id)
+        _check_closed(conn, [doc["organization_id"]], [doc["doc_day"]], allow_closed)
         register.write_movements(conn, doc_id, [])
         conn.execute("UPDATE document SET posted = false WHERE id = %s", (doc_id,))
 
 
-def move_in_day(conn, doc_id: int, position: int) -> None:
+def move_in_day(conn, doc_id: int, position: int, allow_closed: bool = False) -> None:
     """Ставит документ на место `position` (1 — первый) внутри его дня.
 
     Остальные документы дня сдвигаются. Если из-за нового порядка какой-либо
@@ -270,6 +279,10 @@ def move_in_day(conn, doc_id: int, position: int) -> None:
     with conn.transaction():
         doc = _lock(conn, doc_id, exclusive_day=True)
         day = doc["doc_day"]
+        # Порядок в дне влияет на документы всех организаций этого дня.
+        _check_closed(conn, [r["organization_id"] for r in conn.execute(
+            "SELECT DISTINCT organization_id FROM document WHERE doc_day = %s", (day,)).fetchall()],
+            [day], allow_closed)
         ids = [r["id"] for r in conn.execute(
             "SELECT id FROM document WHERE doc_day = %s ORDER BY day_order", (day,)).fetchall()]
         if not 1 <= position <= len(ids):
@@ -369,6 +382,24 @@ def _set_supplier_doc(conn, doc_id: int, number: str | None, on: date | None, co
             raise DuplicateDocumentError(matches)
     conn.execute("UPDATE document SET supplier_doc_number = %s, supplier_doc_date = %s WHERE id = %s",
                  (number, on, doc_id))
+
+
+class ClosedPeriodError(DocumentError):
+    """Изменение в закрытом периоде без права."""
+
+
+def _check_closed(conn, organization_ids, days, allow_closed: bool) -> None:
+    """Дата запрета изменения: документы организации по closed_until включительно меняются
+    только с правом «Изменение в закрытом периоде» (allow_closed)."""
+    if allow_closed:
+        return
+    for o in conn.execute("SELECT name, closed_until FROM catalog_organization WHERE id = ANY(%s) "
+                          "AND closed_until IS NOT NULL", (list(organization_ids),)).fetchall():
+        if any(d <= o["closed_until"] for d in days):
+            raise ClosedPeriodError(
+                f"Период организации «{o['name']}» закрыт по {o['closed_until']:%d.%m.%Y}: документы по эту дату "
+                "менять, проводить и удалять нельзя. Нужно право «Изменение в закрытом периоде» "
+                "(обычно у главного бухгалтера)")
 
 
 def _check_doc_not_marked(doc: dict) -> None:
