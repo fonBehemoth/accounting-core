@@ -64,9 +64,10 @@ def set_mark(conn, kind: str, object_id: int, mark: bool) -> None:
 
 
 def list_marked(conn) -> list[dict]:
-    """Все помеченные на удаление объекты: сначала документы, затем справочники."""
+    """Все помеченные на удаление объекты: сначала документы, затем справочники.
+    У документов есть doc_type — для проверки прав по виду документа."""
     result = [
-        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r)}
+        {"kind": "document", "id": r["id"], "title": "Документ", "name": _doc_name(r), "doc_type": r["doc_type"]}
         for r in conn.execute(
             "SELECT id, doc_type, number, doc_day FROM document WHERE deletion_mark "
             "ORDER BY doc_day, day_order").fetchall()
@@ -79,13 +80,17 @@ def list_marked(conn) -> list[dict]:
     return result
 
 
-def delete_marked(conn) -> dict:
-    """Удаляет все помеченные объекты, на которые нет ссылок.
+def delete_marked(conn, allowed=None) -> dict:
+    """Удаляет помеченные объекты, на которые нет ссылок.
 
+    allowed(obj) -> bool — какие объекты пользователь вправе удалять (по умолчанию все);
+    остальные не трогаются и в отчёт не попадают.
     Возвращает {"deleted": [...], "kept": [... + "reason"]}.
     """
     deleted, kept = [], []
     for obj in list_marked(conn):
+        if allowed is not None and not allowed(obj):
+            continue
         if obj["kind"] == "document":
             try:
                 documents.delete_marked_document(conn, obj["id"])

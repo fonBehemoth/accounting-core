@@ -7,10 +7,14 @@ from core import catalogs
 from core import organizations as orgs
 from core import register as reg
 
-from ..deps import get_conn
+from core import rights
+
+from ..deps import current_user, get_conn
 from ..schemas import BalanceRow, RetailRow, TurnoverRow
 
 router = APIRouter(prefix="/stock", tags=["Остатки товаров"])
+
+_TURNOVER_SUMS = ("opening_amount", "receipt_amount", "expense_amount", "closing_amount")
 
 
 def _named(conn, rows):
@@ -26,22 +30,30 @@ def _named(conn, rows):
 @router.get("/balances", response_model=list[BalanceRow])
 def balances(on: date | None = None, boundary: Literal["start", "end"] = "end",
              warehouse_id: int | None = None, product_id: int | None = None,
-             organization_id: int | None = None, conn=Depends(get_conn)):
-    """Остатки на дату: boundary=end — на конец дня (по умолчанию), start — на начало дня."""
-    return _named(conn, reg.balances(conn, on, boundary, warehouse_id, product_id, organization_id))
+             organization_id: int | None = None, conn=Depends(get_conn), user=Depends(current_user)):
+    """Остатки на дату: boundary=end — на конец дня (по умолчанию), start — на начало дня.
+    Стоимость остатка — себестоимость: без права её видеть поле пустое."""
+    rights.require(user["rights"], "stock.view")
+    return rights.hide_stock(_named(conn, reg.balances(conn, on, boundary, warehouse_id, product_id, organization_id)),
+                             user["rights"], ("amount",))
 
 
 @router.get("/turnovers", response_model=list[TurnoverRow])
 def turnovers(start: date, end: date, warehouse_id: int | None = None,
               product_id: int | None = None, organization_id: int | None = None,
-              conn=Depends(get_conn)):
-    return _named(conn, reg.turnovers(conn, start, end, warehouse_id, product_id, organization_id))
+              conn=Depends(get_conn), user=Depends(current_user)):
+    rights.require(user["rights"], "stock.view")
+    return rights.hide_stock(_named(conn, reg.turnovers(conn, start, end, warehouse_id, product_id, organization_id)),
+                             user["rights"], _TURNOVER_SUMS)
 
 
 @router.get("/retail", response_model=list[RetailRow])
 def retail_balances(on: date | None = None, organization_id: int | None = None,
-                    warehouse_id: int | None = None, conn=Depends(get_conn)):
-    """Метод «по цене продажи»: по складам и товарам — продажная стоимость, НДС, торговая наценка, себестоимость."""
+                    warehouse_id: int | None = None, conn=Depends(get_conn), user=Depends(current_user)):
+    """Метод «по цене продажи»: по складам и товарам — продажная стоимость, НДС, торговая наценка, себестоимость.
+    Только с правом видеть себестоимость и наценку."""
+    rights.require(user["rights"], "stock.view")
+    rights.require(user["rights"], "special.see_cost")
     names = catalogs.names(conn)
     org_names = {o["id"]: o["name"] for o in orgs.list_organizations(conn)}
     rows = reg.retail_balances(conn, on, organization_id, warehouse_id)

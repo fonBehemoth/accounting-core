@@ -57,3 +57,5 @@ def _setup_currency(conn, country_code: str) -> None:
     from .vat import setup_country_rates
     setup_base_currency(conn, COUNTRIES[country_code]["currency"])
     setup_country_rates(conn, COUNTRIES[country_code]["vat_rates"])
+    from .rights import setup_builtin_roles
+    setup_builtin_roles(conn)

@@ -6,7 +6,10 @@
 - пароли хранятся только в виде хеша (scrypt со своей «солью» у каждого пароля);
 - после 5 неудачных попыток подряд вход блокируется на 5 минут — подбор пароля бесполезен;
 - заблокированный пользователь войти не может, его открытые сеансы закрываются;
-- последнего администратора нельзя заблокировать или лишить прав — иначе в программу не войти;
+- права пользователя — по ролям и личным исключениям (core/rights.py); последнего, кто может
+  управлять пользователями, нельзя заблокировать или лишить этого права;
+- первый пользователь (созданный при первом запуске) получает роли «Администратор» и
+  «Главный бухгалтер», чтобы сразу мог и настроить программу, и вести учёт;
 - режим разработки: вход без пароля под администратором (включается только при запуске
   на этом компьютере, см. api/__main__.py).
 """
@@ -15,6 +18,7 @@ import hmac
 import secrets
 from datetime import datetime, timedelta, timezone
 
+from . import rights as rights_
 from .errors import AccountingError
 
 MIN_PASSWORD = 8
@@ -67,26 +71,33 @@ def _clean_login(login: str) -> str:
     return value
 
 
-_FIELDS = "id, login, full_name, is_admin, blocked, must_change_password, created_at, last_login, " \
+_FIELDS = "id, login, full_name, blocked, must_change_password, created_at, last_login, " \
           "password_hash IS NOT NULL AS has_password"
 
 
+def _with_access(conn, row: dict) -> dict:
+    row["roles"] = rights_.user_roles(conn, row["id"])
+    row["overrides"] = rights_.user_overrides(conn, row["id"])
+    return row
+
+
 def list_users(conn) -> list[dict]:
-    return conn.execute(f"SELECT {_FIELDS} FROM app_user ORDER BY lower(full_name), id").fetchall()
+    return [_with_access(conn, r) for r in
+            conn.execute(f"SELECT {_FIELDS} FROM app_user ORDER BY lower(full_name), id").fetchall()]
 
 
 def get_user(conn, user_id: int) -> dict:
     row = conn.execute(f"SELECT {_FIELDS} FROM app_user WHERE id = %s", (user_id,)).fetchone()
     if row is None:
         raise UserError(f"Пользователь {user_id} не найден")
-    return row
+    return _with_access(conn, row)
 
 
 def has_users(conn) -> bool:
     return conn.execute("SELECT EXISTS (SELECT 1 FROM app_user) AS e").fetchone()["e"]
 
 
-def create_user(conn, login: str, full_name: str, password: str | None, *, is_admin: bool = False,
+def create_user(conn, login: str, full_name: str, password: str | None, *, roles: list[int] | None = None,
                 must_change_password: bool = True) -> int:
     """Новый пользователь. Пароль, выданный администратором, по умолчанию нужно сменить при входе."""
     login = _clean_login(login)
@@ -98,12 +109,19 @@ def create_user(conn, login: str, full_name: str, password: str | None, *, is_ad
     with conn.transaction():
         if conn.execute("SELECT 1 FROM app_user WHERE lower(login) = lower(%s)", (login,)).fetchone():
             raise UserError(f"Логин «{login}» уже занят")
-        return conn.execute(
-            "INSERT INTO app_user (login, full_name, password_hash, is_admin, must_change_password) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (login, full_name, hash_password(password) if password else None, is_admin,
+        uid = conn.execute(
+            "INSERT INTO app_user (login, full_name, password_hash, must_change_password) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (login, full_name, hash_password(password) if password else None,
              must_change_password and password is not None),
         ).fetchone()["id"]
+        if roles:
+            rights_.set_user_access(conn, uid, roles=roles)
+        return uid
+
+
+def _first_user_roles(conn) -> list[int]:
+    return [rights_.role_id(conn, "admin"), rights_.role_id(conn, "chief_accountant")]
 
 
 def setup_first_admin(conn, login: str, full_name: str, password: str) -> int:
@@ -114,36 +132,25 @@ def setup_first_admin(conn, login: str, full_name: str, password: str) -> int:
             raise UserError("Администратор уже создан. Войдите под своим логином")
         if password is None:
             raise UserError("Укажите пароль")
-        uid = create_user(conn, login, full_name, password, is_admin=True, must_change_password=False)
+        uid = create_user(conn, login, full_name, password, roles=_first_user_roles(conn),
+                          must_change_password=False)
         conn.execute("UPDATE app_user SET last_login = now() WHERE id = %s", (uid,))
         return uid
 
 
-def _other_active_admins(conn, user_id: int) -> int:
-    return conn.execute(
-        "SELECT count(*) AS n FROM app_user WHERE is_admin AND NOT blocked AND id <> %s",
-        (user_id,)).fetchone()["n"]
-
-
-def update_user(conn, user_id: int, *, full_name: str | None = None, is_admin: bool | None = None,
-                blocked: bool | None = None) -> None:
+def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bool | None = None) -> None:
     with conn.transaction():
-        conn.execute("LOCK TABLE app_user IN SHARE ROW EXCLUSIVE MODE")
-        user = get_user(conn, user_id)
-        losing_admin = (is_admin is False or blocked is True) and user["is_admin"] and not user["blocked"]
-        if losing_admin and _other_active_admins(conn, user_id) == 0:
-            raise UserError("Это последний администратор: его нельзя заблокировать или лишить прав, "
-                            "иначе управлять программой будет некому. Сначала назначьте другого")
+        had_manager = rights_.lock_access_changes(conn)
+        get_user(conn, user_id)
         if full_name is not None:
             if not full_name.strip():
                 raise UserError("Укажите имя пользователя")
             conn.execute("UPDATE app_user SET full_name = %s WHERE id = %s", (full_name.strip(), user_id))
-        if is_admin is not None:
-            conn.execute("UPDATE app_user SET is_admin = %s WHERE id = %s", (is_admin, user_id))
         if blocked is not None:
             conn.execute("UPDATE app_user SET blocked = %s, failed_logins = 0, locked_until = NULL "
                          "WHERE id = %s", (blocked, user_id))
             if blocked:
+                rights_.check_manager_left(conn, had_manager)
                 conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
 
 
@@ -232,15 +239,15 @@ def end_session(conn, token: str | None) -> None:
 
 
 def dev_user(conn) -> dict:
-    """Режим разработки: первый незаблокированный администратор; если пользователей нет —
-    создаётся «Администратор» без пароля (пароль можно задать позже)."""
+    """Режим разработки: первый действующий пользователь, который может управлять пользователями;
+    если пользователей нет — создаётся «Администратор» без пароля (пароль можно задать позже)."""
     with conn.transaction():
         conn.execute("LOCK TABLE app_user IN EXCLUSIVE MODE")
-        row = conn.execute("SELECT id FROM app_user WHERE is_admin AND NOT blocked ORDER BY id LIMIT 1").fetchone()
-        if row is None:
+        uid = next((r["id"] for r in conn.execute(
+            "SELECT id FROM app_user WHERE NOT blocked ORDER BY id").fetchall()
+            if rights_.can_manage_users(conn, r["id"])), None)
+        if uid is None:
             if has_users(conn):
-                raise AuthError("Нет действующего администратора")
-            uid = create_user(conn, "admin", "Администратор", None, is_admin=True)
-        else:
-            uid = row["id"]
+                raise AuthError("Нет действующего пользователя с правом управлять пользователями")
+            uid = create_user(conn, "admin", "Администратор", None, roles=_first_user_roles(conn))
     return get_user(conn, uid)

@@ -2,18 +2,18 @@ from fastapi import APIRouter, Depends
 
 from core import catalogs, prices
 
-from ..deps import get_conn
+from ..deps import get_conn, need
 from ..schemas import Product, ProductIn, Warehouse, WarehouseIn
 
 router = APIRouter(tags=["Справочники"])
 
 
-@router.get("/products", response_model=list[Product])
+@router.get("/products", response_model=list[Product], dependencies=[need("products.view")])
 def list_products(conn=Depends(get_conn)):
     return catalogs.list_products(conn)
 
 
-@router.post("/products", response_model=Product, status_code=201)
+@router.post("/products", response_model=Product, status_code=201, dependencies=[need("products.edit")])
 def create_product(item: ProductIn, conn=Depends(get_conn)):
     with conn.transaction():
         product_id = catalogs.create_product(conn, item.code, item.name)
@@ -21,7 +21,7 @@ def create_product(item: ProductIn, conn=Depends(get_conn)):
     return catalogs.get_item(conn, "product", product_id)
 
 
-@router.put("/products/{product_id}", response_model=Product)
+@router.put("/products/{product_id}", response_model=Product, dependencies=[need("products.edit")])
 def update_product(product_id: int, item: ProductIn, conn=Depends(get_conn)):
     with conn.transaction():
         catalogs.update_product(conn, product_id, item.code, item.name)
@@ -30,12 +30,12 @@ def update_product(product_id: int, item: ProductIn, conn=Depends(get_conn)):
     return catalogs.get_item(conn, "product", product_id)
 
 
-@router.get("/warehouses", response_model=list[Warehouse])
+@router.get("/warehouses", response_model=list[Warehouse], dependencies=[need("warehouses.view")])
 def list_warehouses(conn=Depends(get_conn)):
     return catalogs.list_warehouses(conn)
 
 
-@router.post("/warehouses", response_model=Warehouse, status_code=201)
+@router.post("/warehouses", response_model=Warehouse, status_code=201, dependencies=[need("warehouses.edit")])
 def create_warehouse(item: WarehouseIn, conn=Depends(get_conn)):
     with conn.transaction():
         wh_id = catalogs.create_warehouse(conn, item.code, item.name)
@@ -43,7 +43,7 @@ def create_warehouse(item: WarehouseIn, conn=Depends(get_conn)):
     return catalogs.get_item(conn, "warehouse", wh_id)
 
 
-@router.put("/warehouses/{warehouse_id}", response_model=Warehouse)
+@router.put("/warehouses/{warehouse_id}", response_model=Warehouse, dependencies=[need("warehouses.edit")])
 def update_warehouse(warehouse_id: int, item: WarehouseIn, conn=Depends(get_conn)):
     with conn.transaction():
         catalogs.update_warehouse(conn, warehouse_id, item.code, item.name)

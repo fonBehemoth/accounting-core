@@ -302,7 +302,7 @@ class BalanceRow(BaseModel):
     product_id: int
     product: str
     balance: Decimal
-    amount: Decimal  # стоимость остатка в основной валюте
+    amount: Decimal | None  # пусто без права видеть себестоимость; стоимость остатка в основной валюте
 
 
 class TurnoverRow(BaseModel):
@@ -316,10 +316,10 @@ class TurnoverRow(BaseModel):
     receipt: Decimal
     expense: Decimal
     closing: Decimal
-    opening_amount: Decimal
-    receipt_amount: Decimal
-    expense_amount: Decimal
-    closing_amount: Decimal
+    opening_amount: Decimal | None  # пусто без права видеть себестоимость
+    receipt_amount: Decimal | None  # пусто без права видеть себестоимость
+    expense_amount: Decimal | None  # пусто без права видеть себестоимость
+    closing_amount: Decimal | None  # пусто без права видеть себестоимость
 
 
 class RevaluationLine(BaseModel):
@@ -349,24 +349,63 @@ class User(BaseModel):
     id: int
     login: str
     full_name: str
-    is_admin: bool
     blocked: bool
     must_change_password: bool
     has_password: bool
     last_login: datetime | None = None
+    roles: list[int]
+    overrides: dict[str, bool]  # личные исключения: право -> разрешить (true) / запретить (false)
+
+
+class CurrentUser(User):
+    rights: list[str]  # итоговые права: роли + исключения
 
 
 class UserIn(BaseModel):
     login: str
     full_name: str
     password: str
-    is_admin: bool = False
+    roles: list[int] = []
 
 
 class UserUpdate(BaseModel):
     full_name: str | None = None
-    is_admin: bool | None = None
     blocked: bool | None = None
+
+
+class UserAccess(BaseModel):
+    roles: list[int] | None = None
+    overrides: dict[str, bool] | None = None
+
+
+class Right(BaseModel):
+    code: str
+    name: str
+    section: str
+    action: str
+
+
+class Role(BaseModel):
+    id: int
+    code: str | None
+    name: str
+    description: str
+    rights: list[str]
+    users: int
+    builtin: bool
+    changed: bool  # готовая роль изменена (есть «Вернуть как было»)
+
+
+class RoleIn(BaseModel):
+    name: str
+    description: str = ""
+    rights: list[str] = []
+
+
+class RoleUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    rights: list[str] | None = None
 
 
 class PasswordReset(BaseModel):
@@ -392,4 +431,4 @@ class PasswordChange(BaseModel):
 class AuthState(BaseModel):
     setup_needed: bool
     dev_mode: bool
-    user: User | None
+    user: CurrentUser | None

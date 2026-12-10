@@ -3,7 +3,7 @@ from collections.abc import Iterator
 import psycopg
 from fastapi import Depends, HTTPException, Request
 
-from core import users
+from core import rights, users
 
 SESSION_COOKIE = "session"
 
@@ -28,12 +28,14 @@ def current_user(request: Request, conn=Depends(get_conn)) -> dict:
     if user["must_change_password"]:
         raise HTTPException(status_code=403, detail={
             "error": "must_change_password", "message": "Смените пароль, выданный администратором"})
+    user["rights"] = rights.effective_rights(conn, user["id"])
     request.state.user = user
     return user
 
 
-def admin_user(user=Depends(current_user)) -> dict:
-    if not user["is_admin"]:
-        raise HTTPException(status_code=403, detail={
-            "error": "forbidden", "message": "Нет права управлять пользователями. Обратитесь к администратору"})
-    return user
+def need(right: str):
+    """Зависимость маршрута: у пользователя должно быть право right (например, "products.edit")."""
+    def check(user=Depends(current_user)) -> dict:
+        rights.require(user["rights"], right)
+        return user
+    return Depends(check)

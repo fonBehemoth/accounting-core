@@ -54,9 +54,14 @@ function h(tag, attrs = {}, ...children) {
 const today = () => new Date().toISOString().slice(0, 10);
 const monthStart = () => today().slice(0, 8) + "01";
 const fmtDate = d => d.slice(8, 10) + "." + d.slice(5, 7) + "." + d.slice(0, 4);
-const fmtMoney = m => Number(m).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtMoney = m => m == null ? "—" : Number(m).toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmtQty = q => Number(q).toLocaleString("ru-RU", { maximumFractionDigits: 3 });
 const field = (label, input) => h("label", {}, label, input);
+
+// Права вошедшего пользователя (сервер всё равно проверяет каждое действие; экран только прячет лишнее).
+const can = right => !!(currentUser && currentUser.rights.includes(right));
+const PRICED = ["purchase", "sale", "receipt", "revaluation"];
+const canEditDoc = t => can(`${t}.edit`) && (!PRICED.includes(t) || can("special.see_sums"));
 
 async function guarded(fn) {
   showError(null);
@@ -406,7 +411,7 @@ async function documentsScreen(params) {
   const start = h("input", { type: "date", value: params.get("start") || monthStart() });
   const end = h("input", { type: "date", value: params.get("end") || today() });
   const type = h("select", {}, h("option", { value: "" }, "Все"),
-    Object.entries(TYPES).map(([k, v]) => h("option", { value: k, selected: params.get("type") === k }, v)));
+    Object.entries(TYPES).filter(([k]) => can(`${k}.view`)).map(([k, v]) => h("option", { value: k, selected: params.get("type") === k }, v)));
   const reload = () => { location.hash = `#/documents?start=${start.value}&end=${end.value}&type=${type.value}`; };
 
   const q = new URLSearchParams({ start: start.value, end: end.value });
@@ -425,7 +430,8 @@ async function documentsScreen(params) {
       rows.push(h("tr", { class: "day" }, h("td", { colspan: 11 }, fmtDate(d.doc_day))));
       lastDay = d.doc_day;
     }
-    const moveBtns = type.value ? [] : [
+    // Перестановка — когда видны все виды документов дня (иначе номера в дне не сойдутся) и есть право проводить.
+    const moveBtns = type.value || !Object.keys(TYPES).every(t => can(`${t}.view`)) || !can(`${d.doc_type}.post`) ? [] : [
       h("button", { title: "Выше в дне", disabled: d.day_order === 1,
         onclick: action(() => api("POST", `/api/documents/${d.id}/move`, { position: d.day_order - 1 })) }, "↑"),
       h("button", { title: "Ниже в дне", disabled: d.day_order === dayCount[d.doc_day],
@@ -442,9 +448,9 @@ async function documentsScreen(params) {
       h("td", { class: "num" }, d.amount === null ? "" : `${fmtMoney(d.amount)} ${d.currency}`),
       h("td", {}, statusBadge(d)),
       h("td", {}, d.deletion_mark ? "" : d.posted
-        ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/unpost`)) }, "Отменить проведение")
-        : h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/post`)) }, "Провести"),
-        " ", markButton("documents", d)),
+        ? (can(`${d.doc_type}.post`) ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/unpost`)) }, "Отменить проведение") : "")
+        : (can(`${d.doc_type}.post`) && canEditDoc(d.doc_type) ? h("button", { onclick: action(() => api("POST", `/api/documents/${d.id}/post`)) }, "Провести") : ""),
+        " ", can(`${d.doc_type}.mark`) ? markButton("documents", d) : ""),
       h("td", {}, moveBtns),
     ));
   }
@@ -454,11 +460,11 @@ async function documentsScreen(params) {
     h("div", { class: "toolbar" },
       field("С", start), field("По", end), field("Вид", type),
       h("button", { onclick: reload }, "Показать"),
-      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/purchase" }, "+ Поступление"),
-      h("button", { class: "primary", onclick: () => location.hash = "#/document/new/sale" }, "+ Реализация"),
-      h("button", { onclick: () => location.hash = "#/document/new/receipt" }, "+ Оприходование"),
-      h("button", { onclick: () => location.hash = "#/document/new/issue" }, "+ Списание"),
-      h("button", { onclick: () => location.hash = "#/document/new/revaluation" }, "+ Переоценка"),
+      canEditDoc("purchase") ? h("button", { class: "primary", onclick: () => location.hash = "#/document/new/purchase" }, "+ Поступление") : "",
+      canEditDoc("sale") ? h("button", { class: "primary", onclick: () => location.hash = "#/document/new/sale" }, "+ Реализация") : "",
+      canEditDoc("receipt") ? h("button", { onclick: () => location.hash = "#/document/new/receipt" }, "+ Оприходование") : "",
+      canEditDoc("issue") ? h("button", { onclick: () => location.hash = "#/document/new/issue" }, "+ Списание") : "",
+      canEditDoc("revaluation") ? h("button", { onclick: () => location.hash = "#/document/new/revaluation" }, "+ Переоценка") : "",
     ),
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
@@ -485,14 +491,16 @@ async function documentScreen(id, newType) {
     organization_id: selectable(organizations).length === 1 ? selectable(organizations)[0].id : null,
     currency_id: base.id, prices_include_vat: false,
   };
-  const withPrices = WITH_PRICES.includes(doc.doc_type);
+  const withPrices = WITH_PRICES.includes(doc.doc_type) && can("special.see_sums");
+  const readOnly = !canEditDoc(doc.doc_type);
+  const canPost = can(`${doc.doc_type}.post`), canMark = can(`${doc.doc_type}.mark`);
   const withVat = WITH_VAT.includes(doc.doc_type);
   const isReval = doc.doc_type === "revaluation";  // строки: старая и новая цена продажи
   const isPurchase = doc.doc_type === "purchase";   // номер и дата документа поставщика
   const supNumber = h("input", { value: doc.supplier_doc_number || "", size: 14, placeholder: "из накладной поставщика" });
   const supDate = h("input", { type: "date", value: doc.supplier_doc_date || "" });
   // Себестоимость расхода видна у проведённой реализации и списания.
-  const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type);
+  const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type) && can("special.see_cost");
 
   const number = h("input", { value: doc.number, placeholder: "присвоится при записи", disabled: true, title: doc.previous_number ? `Прежний номер: ${doc.previous_number}` : "" });
   const date = h("input", { type: "datetime-local", value: doc.doc_date.slice(0, 16) });
@@ -690,13 +698,13 @@ async function documentScreen(id, newType) {
       h("button", { onclick: () => addLine() }, "+ Строка"),
       isReval ? h("button", { onclick: fill }, "Заполнить по изменению цен") : "",
       h("span", { style: "flex:1" }),
-      marked ? markButton("documents", doc)
+      marked ? (canMark ? markButton("documents", doc) : "")
       : doc.posted
-        ? [h("button", { class: "primary", onclick: () => save(false) }, "Записать (перепровести)"),
-           h("button", { onclick: unpost }, "Отменить проведение")]
-        : [h("button", { onclick: () => save(false) }, "Записать"),
-           h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
-      id && !marked ? markButton("documents", doc) : "",
+        ? [readOnly || !canPost ? "" : h("button", { class: "primary", onclick: () => save(false) }, "Записать (перепровести)"),
+           canPost ? h("button", { onclick: unpost }, "Отменить проведение") : ""]
+        : [readOnly ? "" : h("button", { onclick: () => save(false) }, "Записать"),
+           readOnly || !canPost ? "" : h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
+      id && !marked && canMark ? markButton("documents", doc) : "",
       h("button", { onclick: () => history.back() }, "Назад"),
     ),
     !warehouses.length || !products.length || !organizations.length
@@ -707,10 +715,16 @@ async function documentScreen(id, newType) {
     const costSum = doc.lines.reduce((s, l) => s + Number(l.cost || 0), 0);
     totals.replaceChildren(h("strong", {}, `Себестоимость списанного: ${fmtMoney(costSum)} ${base.code}`));
   }
-  if (marked) {  // помеченный документ только для просмотра
+  if (marked || readOnly) {  // помеченный документ или нет права изменять — только просмотр
     app.querySelectorAll("input, select, button").forEach(el => {
-      if (!["Снять пометку", "Назад"].includes(el.textContent)) el.disabled = true;
+      if (!["Снять пометку", "Назад", "Пометить на удаление", "Отменить проведение"].includes(el.textContent)) el.disabled = true;
     });
+    app.querySelectorAll("button").forEach(el => { if (["+ Строка", "Удалить", "Заполнить по изменению цен"].includes(el.textContent)) el.remove(); });
+  }
+  if (readOnly && !marked) {
+    app.insertBefore(h("p", { class: "notice" }, "Только просмотр: у вас нет права изменять " +
+      `«${TYPES[doc.doc_type]}»` + (PRICED.includes(doc.doc_type) && !can("special.see_sums") ? " (в документе есть цены, а суммы вам не показываются)" : "") +
+      "."), app.children[1]);
   }
 }
 
@@ -723,6 +737,7 @@ async function orgFilter(params) {
 }
 
 async function balancesScreen(params) {
+  const cost = can("special.see_cost");  // стоимость остатка — себестоимость
   const on = h("input", { type: "date", value: params.get("on") || today() });
   const boundary = h("select", {},
     h("option", { value: "end", selected: params.get("boundary") !== "start" }, "на конец дня"),
@@ -732,19 +747,19 @@ async function balancesScreen(params) {
     (org.value ? `&organization_id=${org.value}` : ""));
   const reload = () => { location.hash = `#/balances?on=${on.value}&boundary=${boundary.value}&org=${org.value}`; };
   // Розница («по цене продажи»): товар учитывается в ценах продажи, наценка и НДС — по складу.
-  const retail = boundary.value === "end" ? await api("GET", `/api/stock/retail?on=${on.value}` +
+  const retail = boundary.value === "end" && can("special.see_cost") ? await api("GET", `/api/stock/retail?on=${on.value}` +
     (org.value ? `&organization_id=${org.value}` : "")) : [];
   app.replaceChildren(
     h("h1", {}, "Остатки товаров"),
     h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), field("Организация", org),
       h("button", { onclick: reload }, "Показать")),
     h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Остаток"),
-      h("th", { class: "num" }, "Стоимость"), h("th", { class: "num" }, "Средняя цена")),
+      cost ? [h("th", { class: "num" }, "Стоимость"), h("th", { class: "num" }, "Средняя цена")] : ""),
       rows.length ? rows.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse), h("td", {}, r.product),
-        h("td", { class: "num" }, fmtQty(r.balance)), h("td", { class: "num" }, fmtMoney(r.amount)),
-        h("td", { class: "num" }, Number(r.balance) ? fmtMoney(r.amount / r.balance) : "")))
+        h("td", { class: "num" }, fmtQty(r.balance)), cost ? [h("td", { class: "num" }, fmtMoney(r.amount)),
+        h("td", { class: "num" }, Number(r.balance) && r.amount != null ? fmtMoney(r.amount / r.balance) : "")] : ""))
         : h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Остатков нет"))),
-    h("p", { class: "muted" }, "Стоимость — в основной валюте, по себестоимости отдельно для каждой организации и склада. " +
+    !cost ? "" : h("p", { class: "muted" }, "Стоимость — в основной валюте, по себестоимости отдельно для каждой организации и склада. " +
       "У организаций с методом «По цене продажи» — в ценах продажи (с НДС); их себестоимость — в таблице ниже."),
     retail.length ? h("div", {}, h("h2", {}, "Торговая наценка (метод «По цене продажи»)"),
       h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "В ценах продажи"),
@@ -771,12 +786,16 @@ async function turnoversScreen(params) {
     h("table", {},
       h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", {}, "Товар"), h("th", { class: "num" }, "Нач. остаток"),
         h("th", { class: "num" }, "Приход"), h("th", { class: "num" }, "Расход"), h("th", { class: "num" }, "Кон. остаток")),
-      rows.length ? rows.flatMap(r => [
-        h("tr", {}, h("td", { rowspan: 2 }, r.organization), h("td", { rowspan: 2 }, r.warehouse), h("td", { rowspan: 2 }, r.product),
-          n(r.opening), n(r.receipt), n(r.expense), n(r.closing)),
-        h("tr", {}, m(r.opening_amount), m(r.receipt_amount), m(r.expense_amount), m(r.closing_amount))])
+      rows.length ? rows.flatMap(r => {
+        // Стоимость — себестоимость: без права её видеть показываем только количество.
+        const cost = can("special.see_cost"), span = cost ? 2 : 1;
+        return [
+          h("tr", {}, h("td", { rowspan: span }, r.organization), h("td", { rowspan: span }, r.warehouse), h("td", { rowspan: span }, r.product),
+            n(r.opening), n(r.receipt), n(r.expense), n(r.closing)),
+          cost ? h("tr", {}, m(r.opening_amount), m(r.receipt_amount), m(r.expense_amount), m(r.closing_amount)) : ""];
+      })
         : h("tr", {}, h("td", { colspan: 7, class: "muted" }, "Движений нет"))),
-    h("p", { class: "muted" }, "В каждой строке сверху — количество, снизу — стоимость в основной валюте."),
+    can("special.see_cost") ? h("p", { class: "muted" }, "В каждой строке сверху — количество, снизу — стоимость в основной валюте.") : "",
   );
 }
 
@@ -826,6 +845,8 @@ async function route() {
     else if (parts[0] === "turnovers") await turnoversScreen(params);
     else if (parts[0] === "deletion") await deletionScreen();
     else if (parts[0] === "users") await usersScreen();
+    else if (parts[0] === "user-rights") await userRightsScreen(Number(parts[1]));
+    else if (parts[0] === "roles") await rolesScreen(params);
     else if (parts[0] === "password") passwordScreen(false);
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
@@ -890,7 +911,17 @@ function showUser(state) {
   currentUser = state.user;
   document.body.classList.toggle("logged-out", !currentUser || currentUser.must_change_password);
   document.getElementById("dev-banner").hidden = !state.dev_mode;
-  document.getElementById("nav-users").hidden = !(currentUser && currentUser.is_admin);
+  // Разделы без права просмотра не показываются в меню.
+  const NAV = { documents: () => Object.keys(TYPES).some(t => can(`${t}.view`)), balances: () => can("stock.view"),
+    turnovers: () => can("stock.view"), organizations: () => can("organizations.view"),
+    counterparties: () => can("counterparties.view"), products: () => can("products.view"),
+    warehouses: () => can("warehouses.view"), prices: () => can("prices.view"), currencies: () => can("currencies.view"),
+    "vat-rates": () => can("vat_rates.view"), deletion: () => currentUser.rights.some(r => r.endsWith(".delete")),
+    users: () => can("users.view"), roles: () => can("users.view") };
+  document.querySelectorAll("nav a[href^='#/']").forEach(a => {
+    const check = NAV[a.getAttribute("href").slice(2)];
+    a.hidden = !currentUser || (check && !check());
+  });
   const who = document.getElementById("whoami");
   who.replaceChildren(...(currentUser ? [
     h("a", { href: "#/password", title: "Сменить пароль" }, currentUser.full_name),
@@ -900,45 +931,150 @@ function showUser(state) {
 }
 
 async function usersScreen() {
-  const items = await api("GET", "/api/users");
-  const login = h("input", { placeholder: "логин", size: 14 });
-  const name = h("input", { placeholder: "имя", size: 24 });
+  const [items, roles] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles")]);
+  const edit = can("users.edit");
+  const roleName = Object.fromEntries(roles.map(r => [r.id, r.name]));
+  const login = h("input", { placeholder: "логин", size: 12 });
+  const name = h("input", { placeholder: "имя", size: 20 });
   const pwd = h("input", { placeholder: "временный пароль", size: 16 });
-  const admin = h("input", { type: "checkbox" });
+  const roleBoxes = roles.map(r => h("label", { class: "inline" }, h("input", { type: "checkbox", value: r.id }), r.name));
+  const checked = boxes => boxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
   const add = () => guarded(async () => {
-    await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, is_admin: admin.checked });
+    await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, roles: checked(roleBoxes) });
     route();
   });
   const fmtTime = t => t ? fmtDate(t.slice(0, 10)) + " " + new Date(t).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "не входил";
   const rows = items.map(u => {
-    const n = h("input", { value: u.full_name, size: 24 });
-    const a = h("input", { type: "checkbox", checked: u.is_admin });
+    const n = h("input", { value: u.full_name, size: 20 });
     const b = h("input", { type: "checkbox", checked: u.blocked });
     const np = h("input", { placeholder: "новый временный пароль", size: 18 });
     const save = () => guarded(async () => {
-      await api("PUT", `/api/users/${u.id}`, { full_name: n.value, is_admin: a.checked, blocked: b.checked }); route();
+      await api("PUT", `/api/users/${u.id}`, { full_name: n.value, blocked: b.checked }); route();
     });
     const reset = () => guarded(async () => {
       await api("POST", `/api/users/${u.id}/password`, { password: np.value }); route();
     });
+    const exceptions = Object.keys(u.overrides).length;
     return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login), h("td", {}, n),
-      h("td", {}, h("label", { class: "inline" }, a, "администратор")),
+      h("td", {}, u.roles.map(id => roleName[id]).join(", ") || h("span", { class: "muted" }, "нет ролей — ничего не может"),
+        exceptions ? h("div", { class: "muted" }, `личных исключений: ${exceptions}`) : "",
+        h("div", {}, h("a", { href: `#/user-rights/${u.id}` }, edit ? "Роли и права…" : "Права…"))),
       h("td", {}, h("label", { class: "inline" }, b, "заблокирован")),
       h("td", { class: "muted" }, fmtTime(u.last_login),
         u.must_change_password ? h("div", {}, "должен сменить пароль") : "",
         u.has_password ? "" : h("div", {}, "пароль не задан")),
-      h("td", {}, h("button", { onclick: save }, "Сохранить")),
-      h("td", {}, np, " ", h("button", { onclick: reset }, "Сбросить пароль")));
+      edit ? h("td", {}, h("button", { onclick: save }, "Сохранить")) : h("td"),
+      edit ? h("td", {}, np, " ", h("button", { onclick: reset }, "Сбросить пароль")) : h("td"));
   });
   app.replaceChildren(
     h("h1", {}, "Пользователи"),
     h("p", { class: "muted" }, "Новому пользователю задайте временный пароль: при первом входе программа попросит придумать свой. " +
+      "Права даёт роль (можно несколько), а отдельному человеку можно разрешить или запретить что-то сверх роли. " +
       "Заблокированный пользователь не может войти, его открытые окна программы закрываются. Пользователей не удаляют: " +
       "их имена нужны в истории изменений."),
-    h("div", { class: "toolbar" }, login, name, pwd, h("label", { class: "inline" }, admin, "администратор"),
-      h("button", { class: "primary", onclick: add }, "Добавить")),
-    h("table", {}, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Имя"), h("th", {}, ""), h("th", {}, ""),
+    edit ? h("div", { class: "toolbar" }, login, name, pwd, h("div", { class: "roles-pick" }, roleBoxes),
+      h("button", { class: "primary", onclick: add }, "Добавить")) : "",
+    h("table", {}, h("tr", {}, h("th", {}, "Логин"), h("th", {}, "Имя"), h("th", {}, "Роли"), h("th", {}, ""),
       h("th", {}, "Последний вход"), h("th", {}, ""), h("th", {}, "Пароль")), rows));
+}
+
+// Таблица прав «раздел × действие»: строки — разделы, столбцы — действия.
+function rightsTable(all, cell) {
+  const sections = [...new Set(all.map(r => r.section))];
+  const actions = ["view", "edit", "post", "mark", "delete"];
+  const ACT = { view: "Смотреть", edit: "Создавать и изменять", post: "Проводить", mark: "Помечать на удаление", delete: "Удалять помеченные" };
+  const byCode = Object.fromEntries(all.map(r => [r.code, r]));
+  const rows = sections.filter(s => s !== "Особые права").map(sec => {
+    const code = all.find(r => r.section === sec).code.split(".")[0];
+    return h("tr", {}, h("td", {}, sec), actions.map(a => h("td", { class: "center" },
+      byCode[`${code}.${a}`] ? cell(`${code}.${a}`) : "")));
+  });
+  const special = all.filter(r => r.section === "Особые права").map(r =>
+    h("tr", {}, h("td", {}, r.action), h("td", { class: "center" }, cell(r.code)), h("td", { colspan: 4 })));
+  return h("table", { class: "rights" }, h("tr", {}, h("th", {}, "Раздел"), actions.map(a => h("th", {}, ACT[a]))), rows,
+    h("tr", { class: "day" }, h("td", { colspan: 6 }, "Особые права")), special);
+}
+
+async function userRightsScreen(userId) {
+  const [items, roles, all] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/roles"), api("GET", "/api/rights")]);
+  const u = items.find(x => x.id === userId);
+  const edit = can("users.edit");
+  const roleBoxes = roles.map(r => h("label", { class: "inline" },
+    h("input", { type: "checkbox", value: r.id, checked: u.roles.includes(r.id), disabled: !edit }), r.name));
+  const overrides = { ...u.overrides };
+  const fromRoles = () => {
+    const ids = roleBoxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
+    return new Set(roles.filter(r => ids.includes(r.id)).flatMap(r => r.rights));
+  };
+  // Ячейка: «по роли» (✓ или пусто) или личное «разрешено» / «запрещено» — выбор из списка.
+  const cell = code => {
+    const sel = h("select", { disabled: !edit, class: "right-cell" },
+      h("option", { value: "" }, "по роли"), h("option", { value: "1" }, "разрешить"), h("option", { value: "0" }, "запретить"));
+    sel.value = code in overrides ? (overrides[code] ? "1" : "0") : "";
+    const mark = h("span", { class: "right-mark" });
+    const paint = () => {
+      const role = fromRoles().has(code);
+      const on = sel.value === "" ? role : sel.value === "1";
+      mark.textContent = on ? "✓" : "—";
+      mark.className = "right-mark " + (on ? "on" : "off") + (sel.value !== "" ? " personal" : "");
+      sel.options[0].textContent = role ? "по роли: есть" : "по роли: нет";
+    };
+    sel.addEventListener("change", () => { if (sel.value === "") delete overrides[code]; else overrides[code] = sel.value === "1"; paint(); });
+    cell.painters.push(paint);
+    paint();
+    return h("div", { class: "right-wrap" }, mark, sel);
+  };
+  cell.painters = [];
+  roleBoxes.forEach(l => l.firstChild.addEventListener("change", () => cell.painters.forEach(p => p())));
+  const save = () => guarded(async () => {
+    const ids = roleBoxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
+    await api("PUT", `/api/users/${u.id}/access`, { roles: ids, overrides });
+    location.hash = "#/users";
+  });
+  app.replaceChildren(
+    h("h1", {}, `Права: ${u.full_name} (${u.login})`),
+    h("p", { class: "muted" }, "Отметьте роли. В таблице ✓ — право есть. Отдельному человеку можно разрешить или запретить право " +
+      "сверх его ролей (выделено цветом) — без создания новой роли. Если нет права «Смотреть» раздел, остальные права в нём не действуют. " +
+      "Без права видеть суммы не видна и себестоимость, а документы с ценами нельзя изменять."),
+    h("div", { class: "roles-pick" }, roleBoxes),
+    rightsTable(all, cell),
+    h("div", { class: "toolbar" }, edit ? h("button", { class: "primary", onclick: save }, "Сохранить") : "",
+      h("button", { onclick: () => location.hash = "#/users" }, "Назад")));
+}
+
+async function rolesScreen(params) {
+  const [roles, all] = await Promise.all([api("GET", "/api/roles"), api("GET", "/api/rights")]);
+  const edit = can("users.edit");
+  const current = roles.find(r => r.id === Number(params.get("id"))) || roles[0];
+  const have = new Set(current.rights);
+  const name = h("input", { value: current.name, size: 30, disabled: !edit });
+  const cell = code => {
+    const box = h("input", { type: "checkbox", checked: have.has(code), disabled: !edit });
+    box.addEventListener("change", () => box.checked ? have.add(code) : have.delete(code));
+    return box;
+  };
+  const save = () => guarded(async () => { await api("PUT", `/api/roles/${current.id}`, { name: name.value, rights: [...have] }); route(); });
+  const reset = () => guarded(async () => { await api("POST", `/api/roles/${current.id}/reset`); route(); });
+  const copy = () => guarded(async () => {
+    const r = await api("POST", "/api/roles", { name: `${current.name} (копия)`, rights: [...have], description: current.description });
+    location.hash = `#/roles?id=${r.id}`;
+  });
+  const del = () => guarded(async () => { await api("DELETE", `/api/roles/${current.id}`); location.hash = "#/roles"; });
+  app.replaceChildren(
+    h("h1", {}, "Роли"),
+    h("p", { class: "muted" }, "Готовые роли можно менять; «Вернуть как было» восстанавливает исходный набор. " +
+      "Чтобы сделать похожую роль, скопируйте готовую и измените копию."),
+    h("div", { class: "toolbar" }, roles.map(r => h("button", { class: r.id === current.id ? "primary" : "",
+      onclick: () => location.hash = `#/roles?id=${r.id}` }, r.name + (r.users ? ` (${r.users})` : "")))),
+    h("h2", {}, current.name, current.changed ? h("span", { class: "badge draft" }, " изменена") : ""),
+    h("p", { class: "muted" }, current.description),
+    edit ? h("div", { class: "toolbar" }, field("Название", name)) : "",
+    rightsTable(all, cell),
+    edit ? h("div", { class: "toolbar" },
+      h("button", { class: "primary", onclick: save }, "Сохранить"),
+      current.builtin && current.changed ? h("button", { onclick: reset }, "Вернуть как было") : "",
+      h("button", { onclick: copy }, "Скопировать в новую роль"),
+      current.builtin ? "" : h("button", { onclick: del }, "Удалить роль")) : "");
 }
 
 async function startApp() {

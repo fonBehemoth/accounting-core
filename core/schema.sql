@@ -236,13 +236,12 @@ CREATE TABLE document_number_counter (
 
 -- Пользователи программы. Логин уникален без учёта регистра.
 -- password_hash: пароль программы (scrypt); NULL — пароль не задан (вход только паролем домена
--- или в режиме разработки). is_admin — управление пользователями (до появления прав по ролям).
+-- или в режиме разработки).
 CREATE TABLE app_user (
     id            bigserial PRIMARY KEY,
     login         varchar(64)  NOT NULL CHECK (login <> ''),
     full_name     varchar(150) NOT NULL CHECK (full_name <> ''),
     password_hash text,
-    is_admin      boolean NOT NULL DEFAULT false,
     blocked       boolean NOT NULL DEFAULT false,
     must_change_password boolean NOT NULL DEFAULT false,
     failed_logins integer NOT NULL DEFAULT 0,
@@ -260,3 +259,33 @@ CREATE TABLE user_session (
     last_seen  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX user_session_user ON user_session (user_id);
+
+-- Роли и права. Право — «раздел.действие» (например sale.post), список — core/rights.py.
+-- code — у готовых ролей (для «Вернуть как было»), у созданных пользователями — NULL.
+CREATE TABLE role (
+    id          bigserial PRIMARY KEY,
+    code        varchar(30) UNIQUE,
+    name        varchar(100) NOT NULL CHECK (name <> ''),
+    description text NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX role_name ON role (lower(name));
+
+CREATE TABLE role_right (
+    role_id    bigint NOT NULL REFERENCES role(id) ON DELETE CASCADE,
+    right_code varchar(50) NOT NULL,
+    PRIMARY KEY (role_id, right_code)
+);
+
+-- Роли пользователя (может быть несколько) и личные исключения поверх ролей.
+CREATE TABLE user_role (
+    user_id bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    role_id bigint NOT NULL REFERENCES role(id),
+    PRIMARY KEY (user_id, role_id)
+);
+
+CREATE TABLE user_right (
+    user_id    bigint NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+    right_code varchar(50) NOT NULL,
+    allowed    boolean NOT NULL,  -- true — разрешить сверх ролей, false — запретить
+    PRIMARY KEY (user_id, right_code)
+);

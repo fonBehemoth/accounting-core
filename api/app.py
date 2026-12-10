@@ -17,6 +17,7 @@ from core.prices import PriceError
 from core.deletion import DeletionError
 from core.organizations import OrganizationError
 from core.users import AuthError, UserError
+from core.rights import RightsError, RoleError
 from core.errors import AccountingError, DocumentError, DuplicateDocumentError, NegativeBalanceError
 
 from .deps import current_user
@@ -74,11 +75,15 @@ def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: boo
     async def auth_error(_: Request, exc: AuthError):
         return JSONResponse(status_code=401, content={"error": "auth", "message": str(exc)})
 
+    @app.exception_handler(RightsError)
+    async def no_right(_: Request, exc: RightsError):
+        return JSONResponse(status_code=403, content={"error": "forbidden", "message": str(exc)})
+
     @app.exception_handler(AccountingError)
     async def accounting(_: Request, exc: AccountingError):
         code = 404 if "не найден" in str(exc) else 400
         kind = "document" if isinstance(exc, DocumentError) else \
-               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError, UserError)) else "accounting"
+               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError, UserError, RoleError)) else "accounting"
         return JSONResponse(status_code=code, content={"error": kind, "message": str(exc)})
 
     @app.exception_handler(ForeignKeyViolation)
@@ -89,7 +94,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: boo
     # Всё, кроме входа, — только для вошедшего пользователя.
     need_login = [Depends(current_user)]
     app.include_router(auth.router, prefix="/api")
-    app.include_router(users_routes.router, prefix="/api", dependencies=need_login)
+    app.include_router(users_routes.router, prefix="/api", dependencies=need_login)  # и роли, права
     app.include_router(catalogs.router, prefix="/api", dependencies=need_login)
     app.include_router(organizations.router, prefix="/api", dependencies=need_login)
     app.include_router(counterparties.router, prefix="/api", dependencies=need_login)

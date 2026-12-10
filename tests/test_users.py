@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from core import users
+from core import rights, users
 from core.users import AuthError, UserError
 from tests.conftest import TEST_DSN
 
@@ -52,7 +52,7 @@ def test_five_failures_lock_login_for_five_minutes(conn):
 
 
 def test_blocked_user_cannot_login_and_loses_sessions(conn):
-    users.create_user(conn, "admin", "Clara Dubois", PWD, is_admin=True)
+    users.create_user(conn, "admin", "Clara Dubois", PWD, roles=[rights.role_id(conn, "admin")])
     uid = users.create_user(conn, "dkeller", "Daniel Keller", PWD, must_change_password=False)
     token = users.create_session(conn, uid)
     assert users.session_user(conn, token)["id"] == uid
@@ -62,15 +62,20 @@ def test_blocked_user_cannot_login_and_loses_sessions(conn):
         users.authenticate(conn, "dkeller", PWD)
 
 
-def test_last_admin_cannot_be_blocked_or_demoted(conn):
-    a = users.create_user(conn, "admin", "Clara Dubois", PWD, is_admin=True)
-    with pytest.raises(UserError, match="последний администратор"):
+def test_last_user_manager_cannot_be_blocked_or_lose_right(conn):
+    admin = rights.role_id(conn, "admin")
+    a = users.create_user(conn, "admin", "Clara Dubois", PWD, roles=[admin])
+    with pytest.raises(rights.RoleError, match="некому управлять"):
         users.update_user(conn, a, blocked=True)
-    with pytest.raises(UserError, match="последний администратор"):
-        users.update_user(conn, a, is_admin=False)
-    b = users.create_user(conn, "admin2", "Daniel Keller", PWD, is_admin=True)
-    users.update_user(conn, a, is_admin=False)
-    assert not users.get_user(conn, a)["is_admin"] and users.get_user(conn, b)["is_admin"]
+    with pytest.raises(rights.RoleError, match="некому управлять"):
+        rights.set_user_access(conn, a, roles=[rights.role_id(conn, "accountant")])
+    with pytest.raises(rights.RoleError, match="некому управлять"):
+        rights.set_user_access(conn, a, overrides={"users.edit": False})
+    with pytest.raises(rights.RoleError, match="некому управлять"):
+        rights.update_role(conn, admin, rights=["stock.view"])
+    b = users.create_user(conn, "admin2", "Daniel Keller", PWD, roles=[admin])
+    rights.set_user_access(conn, a, roles=[])
+    assert not rights.can_manage_users(conn, a) and rights.can_manage_users(conn, b)
 
 
 def test_reset_password_requires_change(conn):
@@ -102,7 +107,8 @@ def test_api_requires_login_and_first_setup(client):
     st = client.get("/api/auth/state").json()
     assert st == {"setup_needed": True, "dev_mode": False, "user": None}
     r = client.post("/api/auth/setup", json={"login": "admin", "full_name": "Clara Dubois", "password": PWD})
-    assert r.status_code == 200 and r.json()["user"]["is_admin"]
+    me = r.json()["user"]
+    assert r.status_code == 200 and "users.edit" in me["rights"] and "sale.post" in me["rights"]
     assert client.get("/api/products").status_code == 200  # сеанс открыт
     assert client.post("/api/auth/setup", json={"login": "x", "full_name": "X", "password": PWD}).status_code == 400
     client.post("/api/auth/logout")
@@ -115,7 +121,9 @@ def test_api_requires_login_and_first_setup(client):
 
 def test_api_user_management_and_forced_password_change(client):
     client.post("/api/auth/setup", json={"login": "admin", "full_name": "Clara Dubois", "password": PWD})
-    r = client.post("/api/users", json={"login": "dkeller", "full_name": "Daniel Keller", "password": "Temp-pass-1"})
+    sales = next(r["id"] for r in client.get("/api/roles").json() if r["code"] == "sales")
+    r = client.post("/api/users", json={"login": "dkeller", "full_name": "Daniel Keller", "password": "Temp-pass-1",
+                                        "roles": [sales]})
     assert r.status_code == 201 and r.json()["must_change_password"]
     client.post("/api/auth/logout")
     client.post("/api/auth/login", json={"login": "dkeller", "password": "Temp-pass-1"})
@@ -132,4 +140,5 @@ def test_dev_mode_logs_in_as_admin_without_password(conn):
     with TestClient(create_app(TEST_DSN, dev_autologin=True)) as c:
         st = c.get("/api/auth/state").json()
         assert st["dev_mode"] and st["user"]["login"] == "admin" and not st["user"]["has_password"]
+        assert "users.edit" in st["user"]["rights"]
         assert c.get("/api/products").status_code == 200
