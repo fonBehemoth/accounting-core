@@ -362,6 +362,8 @@ class User(BaseModel):
     overrides: dict[str, bool]  # личные исключения: право -> разрешить (true) / запретить (false)
     organizations: list[int]  # доступные организации; пусто — все
     warehouses: list[int]  # доступные склады; пусто — все
+    is_owner: bool = False  # владелец: подтверждает опасные действия администратора
+    notice: str | None = None  # пояснение к ответу (например, «ждёт подтверждения владельцем»)
 
 
 class CurrentUser(User):
@@ -441,6 +443,7 @@ class AuthState(BaseModel):
     setup_needed: bool
     dev_mode: bool
     user: CurrentUser | None
+    pending_approvals: int = 0  # владельцу: сколько изменений ждут его подтверждения
 
 
 class AuditEvent(BaseModel):

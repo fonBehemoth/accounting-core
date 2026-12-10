@@ -19,6 +19,8 @@ async function api(method, url, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = res.status === 204 ? null : await res.json();
+  // 202 — изменение отправлено владельцу на подтверждение: сообщаем, это не ошибка.
+  if (res.status === 202 && data && data.pending) { flash = data.message; showInfo(flash); }
   if (!res.ok) {
     let msg = data && data.message;
     if (!msg && data && Array.isArray(data.detail)) {
@@ -39,7 +41,9 @@ async function api(method, url, body) {
   return data;
 }
 
-function showError(e) { errorBox.textContent = e ? e.message || String(e) : ""; errorBox.hidden = !e; }
+function showError(e) { errorBox.classList.remove("info"); errorBox.textContent = e ? e.message || String(e) : ""; errorBox.hidden = !e; }
+let flash = null;  // сообщение, которое нужно показать после перерисовки экрана
+function showInfo(msg) { errorBox.textContent = msg; errorBox.classList.add("info"); errorBox.hidden = !msg; }
 
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -862,6 +866,7 @@ async function route() {
     else if (parts[0] === "user-rights") await userRightsScreen(Number(parts[1]));
     else if (parts[0] === "roles") await rolesScreen(params);
     else if (parts[0] === "history") await historyScreen(params);
+    else if (parts[0] === "approvals") await approvalsScreen();
     else if (parts[0] === "password") passwordScreen(false);
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
@@ -870,6 +875,12 @@ async function route() {
     else if (parts[0] === "document" && parts[1] === "new") await documentScreen(null, parts[2]);
     else if (parts[0] === "document") await documentScreen(Number(parts[1]));
     else await documentsScreen(params);
+    if (flash) { showInfo(flash); flash = null; }
+    if (currentUser && currentUser.is_owner) {  // счётчик изменений, ждущих подтверждения
+      const st = await api("GET", "/api/auth/state");
+      document.querySelector("nav a[href='#/approvals']").textContent =
+        "Подтверждения" + (st.pending_approvals ? ` (${st.pending_approvals})` : "");
+    }
   } catch (e) { showError(e); }
 }
 
@@ -932,11 +943,14 @@ function showUser(state) {
     counterparties: () => can("counterparties.view"), products: () => can("products.view"),
     warehouses: () => can("warehouses.view"), prices: () => can("prices.view"), currencies: () => can("currencies.view"),
     "vat-rates": () => can("vat_rates.view"), deletion: () => currentUser.rights.some(r => r.endsWith(".delete")),
-    users: () => can("users.view"), roles: () => can("users.view"), history: () => can("history.view") };
+    users: () => can("users.view"), roles: () => can("users.view"), history: () => can("history.view"),
+    approvals: () => currentUser.is_owner || can("users.edit") || can("special.closed_period") };
   document.querySelectorAll("nav a[href^='#/']").forEach(a => {
     const check = NAV[a.getAttribute("href").slice(2)];
     a.hidden = !currentUser || (check && !check());
   });
+  const appr = document.querySelector("nav a[href='#/approvals']");
+  if (appr) appr.textContent = "Подтверждения" + (state.pending_approvals ? ` (${state.pending_approvals})` : "");
   const who = document.getElementById("whoami");
   who.replaceChildren(...(currentUser ? [
     h("a", { href: "#/password", title: "Сменить пароль" }, currentUser.full_name),
@@ -955,8 +969,9 @@ async function usersScreen() {
   const roleBoxes = roles.map(r => h("label", { class: "inline" }, h("input", { type: "checkbox", value: r.id }), r.name));
   const checked = boxes => boxes.map(l => l.firstChild).filter(c => c.checked).map(c => Number(c.value));
   const add = () => guarded(async () => {
-    await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, roles: checked(roleBoxes) });
-    route();
+    const u = await api("POST", "/api/users", { login: login.value, full_name: name.value, password: pwd.value, roles: checked(roleBoxes) });
+    if (u.notice) flash = u.notice;
+    await route();
   });
   const fmtTime = t => t ? fmtDate(t.slice(0, 10)) + " " + new Date(t).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "не входил";
   const rows = items.map(u => {
@@ -970,7 +985,11 @@ async function usersScreen() {
       await api("POST", `/api/users/${u.id}/password`, { password: np.value }); route();
     });
     const exceptions = Object.keys(u.overrides).length;
-    return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login), h("td", {}, n),
+    const makeOwner = () => guarded(async () => { await api("POST", `/api/users/${u.id}/make-owner`); startApp(); });
+    return h("tr", { class: u.blocked ? "draft" : "" }, h("td", {}, u.login,
+        u.is_owner ? h("div", {}, h("span", { class: "badge" }, "владелец")) : "",
+        currentUser.is_owner && !u.is_owner && !u.blocked ? h("div", {}, h("button", { onclick: makeOwner,
+          title: "Передать звание владельца этому пользователю" }, "Сделать владельцем")) : ""), h("td", {}, n),
       h("td", {}, u.roles.map(id => roleName[id]).join(", ") || h("span", { class: "muted" }, "нет ролей — ничего не может"),
         exceptions ? h("div", { class: "muted" }, `личных исключений: ${exceptions}`) : "",
         u.organizations.length || u.warehouses.length ? h("div", { class: "muted" },
@@ -1178,6 +1197,34 @@ async function historyScreen(params) {
           e.details.login ? h("div", {}, `введён логин: ${e.details.login}`) : "",
           (e.details.changes || []).map(c => h("div", {}, changeText(c))))))
       : h("tr", {}, h("td", { colspan: 5, class: "muted" }, "Событий нет"))));
+}
+
+// ---------- Подтверждение владельцем ----------
+
+async function approvalsScreen() {
+  const items = await api("GET", "/api/approvals");
+  const owner = currentUser.is_owner;
+  const STATUS = { pending: "ждёт подтверждения", approved: "подтверждено", rejected: "отклонено", cancelled: "отозвано" };
+  const act = (url, body) => () => guarded(async () => { await api("POST", url, body); await startApp(); });
+  app.replaceChildren(
+    h("h1", {}, "Подтверждения"),
+    h("p", { class: "muted" }, owner
+      ? "Опасные изменения, которые сделал не владелец (права и роли, дата запрета изменения, сброс пароля), " +
+        "вступают в силу только после вашего подтверждения."
+      : "Ваши изменения, которые ждут подтверждения владельцем. Пока владелец не подтвердил, они не действуют."),
+    h("table", {}, h("tr", {}, h("th", {}, "Когда"), h("th", {}, "Кто предложил"), h("th", {}, "Что"), h("th", {}, "Состояние"), h("th", {}, "")),
+      items.length ? items.map(c => {
+        const reason = h("input", { placeholder: "причина отказа", size: 18 });
+        return h("tr", { class: c.status === "pending" ? "" : "draft" },
+          h("td", {}, fmtDate(c.created_at.slice(0, 10)) + " " + new Date(c.created_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })),
+          h("td", {}, c.requested_by_name), h("td", {}, c.summary),
+          h("td", {}, STATUS[c.status], c.decided_by_name && c.status !== "cancelled" ? h("div", { class: "muted" }, c.decided_by_name) : "",
+            c.reason ? h("div", { class: "muted" }, c.reason) : ""),
+          h("td", {}, c.status !== "pending" ? "" : owner
+            ? [h("button", { class: "primary", onclick: act(`/api/approvals/${c.id}/approve`) }, "Подтвердить"), " ", reason, " ",
+               h("button", { onclick: () => act(`/api/approvals/${c.id}/reject`, { reason: reason.value })() }, "Отклонить")]
+            : h("button", { onclick: act(`/api/approvals/${c.id}/reject`, {}) }, "Отозвать")));
+      }) : h("tr", {}, h("td", { colspan: 5, class: "muted" }, "Изменений нет"))));
 }
 
 async function startApp() {

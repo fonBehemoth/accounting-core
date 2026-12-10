@@ -46,7 +46,7 @@ def test_login_and_rights_events(admin):
     admin.put(f"/api/users/{uid}", json={"blocked": True})
     ev = admin.get("/api/history").json()
     kinds = [e["event"] for e in ev]
-    assert kinds[:4] == ["user_blocked", "access_changed", "user_created", "login"]
+    assert kinds[:5] == ["user_blocked", "access_changed", "access_changed", "user_created", "login"]
     failed = next(e for e in ev if e["event"] == "login_failed")
     assert failed["details"]["login"] == "admin" and failed["client_addr"] and "wrong-pass" not in str(failed)
     access = ev[1]["details"]["changes"]

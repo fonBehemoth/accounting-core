@@ -105,7 +105,7 @@ def client(conn):
 def test_api_requires_login_and_first_setup(client):
     assert client.get("/api/products").status_code == 401
     st = client.get("/api/auth/state").json()
-    assert st == {"setup_needed": True, "dev_mode": False, "user": None}
+    assert st == {"setup_needed": True, "dev_mode": False, "user": None, "pending_approvals": 0}
     r = client.post("/api/auth/setup", json={"login": "admin", "full_name": "Clara Dubois", "password": PWD})
     me = r.json()["user"]
     assert r.status_code == 200 and "users.edit" in me["rights"] and "sale.post" in me["rights"]

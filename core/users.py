@@ -71,7 +71,7 @@ def _clean_login(login: str) -> str:
     return value
 
 
-_FIELDS = "id, login, full_name, blocked, must_change_password, created_at, last_login, " \
+_FIELDS = "id, login, full_name, blocked, is_owner, must_change_password, created_at, last_login, " \
           "password_hash IS NOT NULL AS has_password"
 
 
@@ -137,7 +137,8 @@ def setup_first_admin(conn, login: str, full_name: str, password: str) -> int:
             raise UserError("Укажите пароль")
         uid = create_user(conn, login, full_name, password, roles=_first_user_roles(conn),
                           must_change_password=False)
-        conn.execute("UPDATE app_user SET last_login = now() WHERE id = %s", (uid,))
+        # Первый пользователь — владелец (Андрей 10.12.2026).
+        conn.execute("UPDATE app_user SET last_login = now(), is_owner = true WHERE id = %s", (uid,))
         return uid
 
 
@@ -149,6 +150,8 @@ def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bo
             if not full_name.strip():
                 raise UserError("Укажите имя пользователя")
             conn.execute("UPDATE app_user SET full_name = %s WHERE id = %s", (full_name.strip(), user_id))
+        if blocked and get_user(conn, user_id)["is_owner"]:
+            raise UserError("Владельца заблокировать нельзя. Сначала владелец передаёт это звание другому")
         if blocked is not None:
             conn.execute("UPDATE app_user SET blocked = %s, failed_logins = 0, locked_until = NULL "
                          "WHERE id = %s", (blocked, user_id))
@@ -157,14 +160,21 @@ def update_user(conn, user_id: int, *, full_name: str | None = None, blocked: bo
                 conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
 
 
-def reset_password(conn, user_id: int, password: str) -> None:
-    """Администратор задаёт новый пароль; при входе пользователь обязан его сменить."""
+def check_new_password(conn, user_id: int, password: str) -> str:
+    """Проверяет пароль для сброса и возвращает его хеш (пароль нигде не хранится)."""
+    _validate_password(password, get_user(conn, user_id)["login"])
+    return hash_password(password)
+
+
+def reset_password(conn, user_id: int, password: str | None = None, *, password_hash: str | None = None) -> None:
+    """Администратор задаёт новый пароль; при входе пользователь обязан его сменить.
+    password_hash — уже проверенный пароль (после подтверждения владельцем)."""
     with conn.transaction():
-        user = get_user(conn, user_id)
-        _validate_password(password, user["login"])
+        if password_hash is None:
+            password_hash = check_new_password(conn, user_id, password)
         conn.execute("UPDATE app_user SET password_hash = %s, must_change_password = true, "
                      "failed_logins = 0, locked_until = NULL WHERE id = %s",
-                     (hash_password(password), user_id))
+                     (password_hash, user_id))
         conn.execute("DELETE FROM user_session WHERE user_id = %s", (user_id,))
 
 
@@ -253,4 +263,22 @@ def dev_user(conn) -> dict:
             if has_users(conn):
                 raise AuthError("Нет действующего пользователя с правом управлять пользователями")
             uid = create_user(conn, "admin", "Администратор", None, roles=_first_user_roles(conn))
+            conn.execute("UPDATE app_user SET is_owner = true WHERE id = %s", (uid,))
     return get_user(conn, uid)
+
+
+def owner_id(conn) -> int | None:
+    row = conn.execute("SELECT id FROM app_user WHERE is_owner").fetchone()
+    return row["id"] if row else None
+
+
+def transfer_owner(conn, from_id: int, to_id: int) -> None:
+    """Владелец передаёт звание другому действующему пользователю."""
+    with conn.transaction():
+        if owner_id(conn) != from_id:
+            raise UserError("Передать звание владельца может только сам владелец")
+        target = get_user(conn, to_id)
+        if target["blocked"]:
+            raise UserError("Нельзя сделать владельцем заблокированного пользователя")
+        conn.execute("UPDATE app_user SET is_owner = false WHERE id = %s", (from_id,))
+        conn.execute("UPDATE app_user SET is_owner = true WHERE id = %s", (to_id,))

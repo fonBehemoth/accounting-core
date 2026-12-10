@@ -246,6 +246,7 @@ CREATE TABLE app_user (
     full_name     varchar(150) NOT NULL CHECK (full_name <> ''),
     password_hash text,
     blocked       boolean NOT NULL DEFAULT false,
+    is_owner      boolean NOT NULL DEFAULT false,  -- владелец: подтверждает опасные действия
     must_change_password boolean NOT NULL DEFAULT false,
     failed_logins integer NOT NULL DEFAULT 0,
     locked_until  timestamptz,
@@ -253,6 +254,7 @@ CREATE TABLE app_user (
     last_login    timestamptz
 );
 CREATE UNIQUE INDEX app_user_login ON app_user (lower(login));
+CREATE UNIQUE INDEX app_user_one_owner ON app_user (is_owner) WHERE is_owner;
 
 -- Сеансы входа. Хранится только хеш ключа сеанса: утечка таблицы не даёт войти.
 CREATE TABLE user_session (
@@ -334,3 +336,21 @@ CREATE TRIGGER audit_log_no_update BEFORE UPDATE OR DELETE ON audit_log
     FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
 CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
     FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();
+
+-- Опасные действия администратора ждут подтверждения владельца (требование «Защиты программы»,
+-- Андрей 10.12.2026): права и роли, дата запрета изменения, сброс пароля.
+CREATE TABLE pending_change (
+    id           bigserial PRIMARY KEY,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    requested_by bigint NOT NULL REFERENCES app_user(id),
+    kind         varchar(30) NOT NULL,   -- access | role | closed_until | password_reset
+    target_id    bigint NOT NULL,
+    payload      jsonb NOT NULL,         -- пароль — только хеш
+    summary      text NOT NULL,
+    status       varchar(10) NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
+    decided_by   bigint REFERENCES app_user(id),
+    decided_at   timestamptz,
+    reason       text
+);
+CREATE INDEX pending_change_status ON pending_change (status, id);

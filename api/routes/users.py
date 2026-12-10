@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 from core import audit, rights, users
 
 from ..deps import actor, current_user, get_conn, log_change, need
+from .approvals import submit
 from ..schemas import PasswordReset, Right, Role, RoleIn, RoleUpdate, User, UserAccess, UserIn, UserUpdate
 
 router = APIRouter(tags=["Пользователи и права"])
@@ -16,11 +17,19 @@ def list_users(conn=Depends(get_conn)):
 
 @router.post("/users", response_model=User, status_code=201, dependencies=[need("users.edit")])
 def create_user(body: UserIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
+    """Пользователь создаётся сразу без прав; роли — как изменение прав (у не владельца ждут подтверждения)."""
     with conn.transaction():
-        uid = users.create_user(conn, body.login, body.full_name, body.password, roles=body.roles)
+        uid = users.create_user(conn, body.login, body.full_name, body.password)
         log_change(conn, request, user, "user", uid, None, _snap(conn, uid), event="user_created",
                    name=body.full_name)
-    return users.get_user(conn, uid)
+        result = users.get_user(conn, uid)
+        if body.roles:
+            pending = submit(conn, request, user, "access", uid, {"roles": body.roles},
+                             f"роли нового пользователя {body.full_name}: {_role_names(conn, body.roles)}")
+            result = users.get_user(conn, uid)
+            if pending is not None:
+                result["notice"] = ("Пользователь создан без прав. Роли вступят в силу после подтверждения владельцем.")
+    return result
 
 
 @router.put("/users/{user_id}", response_model=User, dependencies=[need("users.edit")])
@@ -38,24 +47,24 @@ def update_user(user_id: int, body: UserUpdate, request: Request, conn=Depends(g
 @router.put("/users/{user_id}/access", response_model=User, dependencies=[need("users.edit")])
 def set_access(user_id: int, body: UserAccess, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     """Роли, личные исключения, доступные организации и склады (переданное заменяется целиком;
-    пустой список организаций или складов — все)."""
-    with conn.transaction():
-        before = _snap(conn, user_id)
-        rights.set_user_access(conn, user_id, roles=body.roles, overrides=body.overrides)
-        rights.set_user_scope(conn, user_id, organizations=body.organizations, warehouses=body.warehouses)
-        after = _snap(conn, user_id)
-        log_change(conn, request, user, "user", user_id, before, after, event="access_changed", name=after["full_name"])
-    return users.get_user(conn, user_id)
+    пустой список организаций или складов — все). Не владелец — ждёт подтверждения (202)."""
+    target = users.get_user(conn, user_id)
+    payload = body.model_dump(exclude_none=True)
+    pending = submit(conn, request, user, "access", user_id, payload, f"права пользователя {target['full_name']}")
+    return pending or users.get_user(conn, user_id)
 
 
 @router.post("/users/{user_id}/password", response_model=User, dependencies=[need("users.edit")])
-def reset_password(user_id: int, body: PasswordReset, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
-    """Новый пароль от администратора; при входе пользователь обязан его сменить."""
-    with conn.transaction():
-        users.reset_password(conn, user_id, body.password)
-        audit.record(conn, actor(request, user), "password_reset", object_kind="user", object_id=user_id,
-                     object_name=users.get_user(conn, user_id)["full_name"])
-    return users.get_user(conn, user_id)
+def reset_password(user_id: int, body: PasswordReset, request: Request, conn=Depends(get_conn),
+                   user=Depends(current_user)):
+    """Новый пароль от администратора; при входе пользователь обязан его сменить.
+    Сброс чужого пароля даёт возможность войти под этим человеком — поэтому у не владельца
+    ждёт подтверждения (202). Пароль в ожидании хранится только как хеш."""
+    target = users.get_user(conn, user_id)
+    password_hash = users.check_new_password(conn, user_id, body.password)
+    pending = submit(conn, request, user, "password_reset", user_id, {"password_hash": password_hash},
+                     f"сброс пароля пользователя {target['full_name']}")
+    return pending or users.get_user(conn, user_id)
 
 
 @router.get("/rights", response_model=list[Right], dependencies=[need("users.view")])
@@ -79,7 +88,12 @@ def _role(conn, rid):
     role = next((r for r in rights.list_roles(conn) if r["id"] == rid), None)
     if role is None:
         raise rights.RoleError(f"Роль {rid} не найдена")
-    return {k: v for k, v in role.items() if k not in ("users", "changed")}
+    return {k: v for k, v in role.items() if k not in ("users", "changed")}  # без служебных счётчиков
+
+
+def _role_names(conn, ids) -> str:
+    names = {r["id"]: r["name"] for r in rights.list_roles(conn)}
+    return ", ".join(names.get(i, str(i)) for i in ids)
 
 
 def _snap(conn, user_id: int) -> dict:
@@ -98,22 +112,21 @@ def create_role(body: RoleIn, request: Request, conn=Depends(get_conn), user=Dep
 
 @router.put("/roles/{role_id}", response_model=Role, dependencies=[need("users.edit")])
 def update_role(role_id: int, body: RoleUpdate, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
-    with conn.transaction():
-        before = _role(conn, role_id)
-        rights.update_role(conn, role_id, name=body.name, rights=body.rights, description=body.description)
-        log_change(conn, request, user, "role", role_id, before, _role(conn, role_id), event="role_changed")
-    return _role(conn, role_id)
+    """Права роли меняют права всех, у кого она есть; у не владельца ждут подтверждения (202)."""
+    role = _role(conn, role_id)
+    pending = submit(conn, request, user, "role", role_id, body.model_dump(exclude_none=True),
+                     f"права роли «{role['name']}»")
+    return pending or next(r for r in rights.list_roles(conn) if r["id"] == role_id)
 
 
 @router.post("/roles/{role_id}/reset", response_model=Role, dependencies=[need("users.edit")])
 def reset_role(role_id: int, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     """«Вернуть как было» для готовой роли."""
-    with conn.transaction():
-        before = _role(conn, role_id)
-        rights.reset_role(conn, role_id)
-        log_change(conn, request, user, "role", role_id, before, _role(conn, role_id), event="role_changed",
-                   details={"reset": True})
-    return _role(conn, role_id)
+    role = _role(conn, role_id)
+    if not role["builtin"]:
+        raise rights.RoleError("Вернуть исходные права можно только у готовой роли")
+    pending = submit(conn, request, user, "role", role_id, {"reset": True}, f"вернуть исходные права роли «{role['name']}»")
+    return pending or next(r for r in rights.list_roles(conn) if r["id"] == role_id)
 
 
 @router.delete("/roles/{role_id}", status_code=204, dependencies=[need("users.edit")])

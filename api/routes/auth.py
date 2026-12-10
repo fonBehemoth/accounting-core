@@ -1,7 +1,7 @@
 """Вход, выход, первый запуск, смена своего пароля."""
 from fastapi import APIRouter, Depends, Request, Response
 
-from core import audit, rights, users
+from core import approvals, audit, rights, users
 
 from ..deps import SESSION_COOKIE, actor, get_conn
 from ..schemas import AuthState, LoginIn, PasswordChange, SetupIn
@@ -15,9 +15,12 @@ def _set_cookie(response: Response, token: str) -> None:
 
 
 def _state(request: Request, conn, user) -> dict:
+    pending = 0
     if user is not None:
         user["rights"] = sorted(rights.effective_rights(conn, user["id"]))
-    return {"setup_needed": not request.app.state.dev_autologin and not users.has_users(conn),
+        if user["is_owner"]:
+            pending = len(approvals.list_changes(conn, status="pending"))
+    return {"pending_approvals": pending, "setup_needed": not request.app.state.dev_autologin and not users.has_users(conn),
             "dev_mode": request.app.state.dev_autologin, "user": user}
 
 

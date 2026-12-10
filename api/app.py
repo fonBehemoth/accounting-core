@@ -18,10 +18,11 @@ from core.deletion import DeletionError
 from core.organizations import OrganizationError
 from core.users import AuthError, UserError
 from core.rights import RightsError, RoleError
+from core.approvals import ApprovalError
 from core.errors import AccountingError, DocumentError, DuplicateDocumentError, NegativeBalanceError
 
 from .deps import current_user
-from .routes import auth, history, users as users_routes, catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
+from .routes import approvals as approvals_routes, auth, history, users as users_routes, catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -83,7 +84,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: boo
     async def accounting(_: Request, exc: AccountingError):
         code = 404 if "не найден" in str(exc) else 400
         kind = "document" if isinstance(exc, DocumentError) else \
-               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError, UserError, RoleError)) else "accounting"
+               "catalog" if isinstance(exc, (CatalogError, OrganizationError, CounterpartyError, DeletionError, CurrencyError, VatError, PriceError, UserError, RoleError, ApprovalError)) else "accounting"
         return JSONResponse(status_code=code, content={"error": kind, "message": str(exc)})
 
     @app.exception_handler(ForeignKeyViolation)
@@ -105,6 +106,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: boo
     app.include_router(prices.router, prefix="/api", dependencies=need_login)
     app.include_router(deletion.router, prefix="/api", dependencies=need_login)
     app.include_router(history.router, prefix="/api", dependencies=need_login)
+    app.include_router(approvals_routes.router, prefix="/api", dependencies=need_login)
 
     if serve_ui and UI_DIR.exists():
         app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")

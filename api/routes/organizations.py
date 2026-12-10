@@ -53,11 +53,10 @@ def update_organization(organization_id: int, body: OrganizationIn, request: Req
 def set_closed_until(organization_id: int, body: ClosedUntilIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     """Дата запрета изменения. Ставит и снимает тот, у кого есть право «Изменение в закрытом периоде»."""
     from core import rights
+    from .approvals import submit
     rights.require_scope(conn, user["scope"], organization_id)
-    with conn.transaction():
-        before = orgs.get_organization(conn, organization_id)
-        orgs.set_closed_until(conn, organization_id, body.closed_until)
-        log_change(conn, request, user, "organization", organization_id, before,
-                   orgs.get_organization(conn, organization_id), event="closed_until_changed",
-                   organization_id=organization_id)
-    return orgs.get_organization(conn, organization_id)
+    org = orgs.get_organization(conn, organization_id)
+    value = body.closed_until.isoformat() if body.closed_until else None
+    pending = submit(conn, request, user, "closed_until", organization_id, {"closed_until": value},
+                     f"дата запрета изменения «{org['name']}»: " + (f"{body.closed_until:%d.%m.%Y}" if body.closed_until else "снять"))
+    return pending or orgs.get_organization(conn, organization_id)
