@@ -81,11 +81,12 @@ def list_marked(conn) -> list[dict]:
     return result
 
 
-def delete_marked(conn, allowed=None, allow_closed: bool = False) -> dict:
+def delete_marked(conn, allowed=None, allow_closed: bool = False, on_deleted=None) -> dict:
     """Удаляет помеченные объекты, на которые нет ссылок.
 
     allowed(obj) -> bool — какие объекты пользователь вправе удалять (по умолчанию все);
-    остальные не трогаются и в отчёт не попадают.
+    остальные не трогаются и в отчёт не попадают. on_deleted(obj) вызывается в той же
+    транзакции, что и удаление (для истории изменений).
     Возвращает {"deleted": [...], "kept": [... + "reason"]}.
     """
     deleted, kept = [], []
@@ -94,7 +95,10 @@ def delete_marked(conn, allowed=None, allow_closed: bool = False) -> dict:
             continue
         if obj["kind"] == "document":
             try:
-                documents.delete_marked_document(conn, obj["id"], allow_closed)
+                with conn.transaction():
+                    documents.delete_marked_document(conn, obj["id"], allow_closed)
+                    if on_deleted:
+                        on_deleted(obj)
             except documents.ClosedPeriodError as e:
                 kept.append({**obj, "reason": str(e)})
                 continue
@@ -126,6 +130,8 @@ def delete_marked(conn, allowed=None, allow_closed: bool = False) -> dict:
                 conn.execute(f"DELETE FROM reg_stock_totals WHERE {_TOTALS_COLUMN[obj['kind']]} = %s",
                              (obj["id"],))
             conn.execute(f"DELETE FROM {table} WHERE id = %s", (obj["id"],))
+            if on_deleted:
+                on_deleted(obj)
             deleted.append(obj)
     return {"deleted": deleted, "kept": kept}
 

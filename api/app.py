@@ -21,7 +21,7 @@ from core.rights import RightsError, RoleError
 from core.errors import AccountingError, DocumentError, DuplicateDocumentError, NegativeBalanceError
 
 from .deps import current_user
-from .routes import auth, users as users_routes, catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
+from .routes import auth, history, users as users_routes, catalogs, counterparties, currencies, deletion, prices, vat, documents, organizations, stock
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -104,6 +104,7 @@ def create_app(dsn: str | None = None, serve_ui: bool = True, dev_autologin: boo
     app.include_router(vat.router, prefix="/api", dependencies=need_login)
     app.include_router(prices.router, prefix="/api", dependencies=need_login)
     app.include_router(deletion.router, prefix="/api", dependencies=need_login)
+    app.include_router(history.router, prefix="/api", dependencies=need_login)
 
     if serve_ui and UI_DIR.exists():
         app.mount("/", StaticFiles(directory=UI_DIR, html=True), name="ui")

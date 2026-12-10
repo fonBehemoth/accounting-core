@@ -441,3 +441,18 @@ class AuthState(BaseModel):
     setup_needed: bool
     dev_mode: bool
     user: CurrentUser | None
+
+
+class AuditEvent(BaseModel):
+    id: int
+    at: datetime
+    user_id: int | None
+    user_login: str | None
+    client_addr: str | None
+    event: str
+    object_kind: str | None
+    object_id: int | None
+    object_name: str | None
+    organization_id: int | None
+    closed_period: bool
+    details: dict

@@ -304,3 +304,33 @@ CREATE TABLE user_warehouse (
     warehouse_id bigint NOT NULL REFERENCES catalog_warehouse(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, warehouse_id)
 );
+
+-- История изменений (позиция 4, шаг 5): кто, когда, что, было → стало. Только добавление:
+-- изменить или удалить запись нельзя даже через базу (триггеры ниже). Цепочку подписей
+-- над записями добавляет раздел «Защита программы».
+CREATE TABLE audit_log (
+    id              bigserial PRIMARY KEY,
+    at              timestamptz NOT NULL DEFAULT now(),
+    user_id         bigint REFERENCES app_user(id),
+    user_login      varchar(64),
+    client_addr     varchar(64),
+    event           varchar(40) NOT NULL,
+    object_kind     varchar(30),
+    object_id       bigint,
+    object_name     text,
+    organization_id bigint,
+    closed_period   boolean NOT NULL DEFAULT false,
+    details         jsonb NOT NULL DEFAULT '{}'
+);
+CREATE INDEX audit_log_object ON audit_log (object_kind, object_id, id);
+CREATE INDEX audit_log_at ON audit_log (at);
+CREATE INDEX audit_log_user ON audit_log (user_id, id);
+
+CREATE FUNCTION audit_log_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'История изменений только дополняется: изменять и удалять записи нельзя';
+END $$;
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE OR DELETE ON audit_log
+    FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
+CREATE TRIGGER audit_log_no_truncate BEFORE TRUNCATE ON audit_log
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_log_append_only();

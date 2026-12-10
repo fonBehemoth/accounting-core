@@ -23,7 +23,7 @@ CATALOG_SECTIONS = {
     "currencies": "Валюты и курсы", "vat_rates": "Ставки НДС",
 }
 SECTIONS = {**DOC_SECTIONS, **CATALOG_SECTIONS,
-            "stock": "Остатки и обороты", "users": "Пользователи и права"}
+            "stock": "Остатки и обороты", "history": "История изменений", "users": "Пользователи и права"}
 
 ACTIONS = {"view": "Смотреть", "edit": "Создавать и изменять", "post": "Проводить",
            "mark": "Помечать на удаление", "delete": "Удалять помеченные"}

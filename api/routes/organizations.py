@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from core import organizations as orgs
 
-from ..deps import current_user, get_conn, need
+from ..deps import current_user, get_conn, log_change, need
 from ..schemas import ClosedUntilIn, Organization, OrganizationIn, PrefixSuggestion
 
 router = APIRouter(prefix="/organizations", tags=["Организации"])
@@ -22,18 +22,20 @@ def suggest_prefix(name: str, exclude_id: int | None = None, conn=Depends(get_co
 
 
 @router.post("", response_model=Organization, status_code=201, dependencies=[need("organizations.edit")])
-def create_organization(body: OrganizationIn, conn=Depends(get_conn)):
+def create_organization(body: OrganizationIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     with conn.transaction():
         org_id = orgs.create_organization(conn, body.name, body.prefix)
         if body.vat_payer is not None:
             orgs.set_vat_payer(conn, org_id, body.vat_payer)
         if body.cost_method is not None:
             orgs.set_cost_method(conn, org_id, body.cost_method)
+        log_change(conn, request, user, "organization", org_id, None, orgs.get_organization(conn, org_id),
+                   organization_id=org_id)
     return orgs.get_organization(conn, org_id)
 
 
 @router.put("/{organization_id}", response_model=Organization, dependencies=[need("organizations.edit")])
-def update_organization(organization_id: int, body: OrganizationIn, conn=Depends(get_conn)):
+def update_organization(organization_id: int, body: OrganizationIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     current = orgs.get_organization(conn, organization_id)
     with conn.transaction():
         orgs.update_organization(conn, organization_id, body.name, body.prefix or current["prefix"])
@@ -41,15 +43,21 @@ def update_organization(organization_id: int, body: OrganizationIn, conn=Depends
             orgs.set_vat_payer(conn, organization_id, body.vat_payer)
         if body.cost_method is not None:
             orgs.set_cost_method(conn, organization_id, body.cost_method)
+        log_change(conn, request, user, "organization", organization_id, current,
+                   orgs.get_organization(conn, organization_id), organization_id=organization_id)
     return orgs.get_organization(conn, organization_id)
 
 
 @router.put("/{organization_id}/closed-until", response_model=Organization,
             dependencies=[need("organizations.edit"), need("special.closed_period")])
-def set_closed_until(organization_id: int, body: ClosedUntilIn, conn=Depends(get_conn),
-                     user=Depends(current_user)):
+def set_closed_until(organization_id: int, body: ClosedUntilIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     """Дата запрета изменения. Ставит и снимает тот, у кого есть право «Изменение в закрытом периоде»."""
     from core import rights
     rights.require_scope(conn, user["scope"], organization_id)
-    orgs.set_closed_until(conn, organization_id, body.closed_until)
+    with conn.transaction():
+        before = orgs.get_organization(conn, organization_id)
+        orgs.set_closed_until(conn, organization_id, body.closed_until)
+        log_change(conn, request, user, "organization", organization_id, before,
+                   orgs.get_organization(conn, organization_id), event="closed_until_changed",
+                   organization_id=organization_id)
     return orgs.get_organization(conn, organization_id)

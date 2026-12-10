@@ -1,6 +1,6 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from core import catalogs, currencies, vat
 from core import documents as docs
@@ -8,9 +8,9 @@ from core import counterparties as cps
 from core import organizations as orgs
 from core import retail
 
-from core import rights
+from core import audit, rights
 
-from ..deps import current_user, get_conn
+from ..deps import actor, current_user, get_conn
 from ..schemas import Document, DocumentIn, DocumentListItem, DocumentUpdate, MoveIn, RevaluationLine
 
 router = APIRouter(prefix="/documents", tags=["Документы"])
@@ -74,19 +74,24 @@ def list_documents(start: date, end: date, doc_type: str | None = None, conn=Dep
 
 
 @router.post("", response_model=Document, status_code=201)
-def create_document(body: DocumentIn, conn=Depends(get_conn), user=Depends(current_user)):
+def create_document(body: DocumentIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require_doc_edit(user["rights"], body.doc_type)
     rights.require_scope(conn, user["scope"], body.organization_id, body.warehouse_id)
     if body.post:
         rights.require(user["rights"], f"{body.doc_type}.post")
-    doc_id = docs.create_document(conn, body.doc_type, None, body.doc_date,
-                                  body.warehouse_id, _lines(body.lines), post=body.post,
-                                  organization_id=body.organization_id,
-                                  counterparty_id=body.counterparty_id, currency_id=body.currency_id,
-                                  prices_include_vat=body.prices_include_vat,
-                                  supplier_doc_number=body.supplier_doc_number,
-                                  supplier_doc_date=body.supplier_doc_date,
-                                  confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user))
+    with conn.transaction():
+        doc_id = docs.create_document(conn, body.doc_type, None, body.doc_date,
+                                    body.warehouse_id, _lines(body.lines), post=body.post,
+                                    organization_id=body.organization_id,
+                                    counterparty_id=body.counterparty_id, currency_id=body.currency_id,
+                                    prices_include_vat=body.prices_include_vat,
+                                    supplier_doc_number=body.supplier_doc_number,
+                                    supplier_doc_date=body.supplier_doc_date,
+                                    confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user))
+        after = docs.get_document(conn, doc_id)
+        audit.document_event(conn, actor(request, user), "doc_created", None, after)
+        if after["posted"]:
+            audit.document_event(conn, actor(request, user), "doc_posted", None, after)
     return _full(conn, doc_id, user)
 
 
@@ -107,7 +112,8 @@ def get_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)
 
 
 @router.put("/{doc_id}", response_model=Document)
-def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn), user=Depends(current_user)):
+def update_document(doc_id: int, body: DocumentUpdate, request: Request, conn=Depends(get_conn),
+                    user=Depends(current_user)):
     doc_type = _doc_type(conn, doc_id, user)
     rights.require_doc_edit(user["rights"], doc_type)
     rights.require_scope(conn, user["scope"], warehouse_id=body.warehouse_id)
@@ -116,33 +122,46 @@ def update_document(doc_id: int, body: DocumentUpdate, conn=Depends(get_conn), u
     extra = {f: getattr(body, f) for f in ("counterparty_id", "currency_id", "prices_include_vat",
                                            "supplier_doc_number", "supplier_doc_date")
              if f in body.model_fields_set}
-    docs.update_document(conn, doc_id, doc_date=body.doc_date, warehouse_id=body.warehouse_id,
-                         lines=None if body.lines is None else _lines(body.lines),
-                         confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user), **extra)
+    with conn.transaction():
+        before = docs.get_document(conn, doc_id)
+        docs.update_document(conn, doc_id, doc_date=body.doc_date, warehouse_id=body.warehouse_id,
+                             lines=None if body.lines is None else _lines(body.lines),
+                             confirm_duplicate=body.confirm_duplicate, allow_closed=_closed(user), **extra)
+        audit.document_event(conn, actor(request, user), "doc_changed", before, docs.get_document(conn, doc_id))
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/post", response_model=Document)
-def post_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
+def post_document(doc_id: int, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
-    docs.post(conn, doc_id, allow_closed=_closed(user))
+    with conn.transaction():
+        before = docs.get_document(conn, doc_id)
+        docs.post(conn, doc_id, allow_closed=_closed(user))
+        audit.document_event(conn, actor(request, user), "doc_posted", before, docs.get_document(conn, doc_id))
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/unpost", response_model=Document)
-def unpost_document(doc_id: int, conn=Depends(get_conn), user=Depends(current_user)):
+def unpost_document(doc_id: int, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
-    docs.unpost(conn, doc_id, allow_closed=_closed(user))
+    with conn.transaction():
+        before = docs.get_document(conn, doc_id)
+        docs.unpost(conn, doc_id, allow_closed=_closed(user))
+        audit.document_event(conn, actor(request, user), "doc_unposted", before, docs.get_document(conn, doc_id))
     return _full(conn, doc_id, user)
 
 
 @router.post("/{doc_id}/move", response_model=Document)
-def move_document(doc_id: int, body: MoveIn, conn=Depends(get_conn), user=Depends(current_user)):
+def move_document(doc_id: int, body: MoveIn, request: Request, conn=Depends(get_conn), user=Depends(current_user)):
     # Порядок в дне меняет результат проведения — нужно право проводить. В дне могут быть
     # документы чужих организаций и складов, поэтому переставлять может только тот, кто видит все.
     rights.require(user["rights"], f"{_doc_type(conn, doc_id, user)}.post")
     if not rights.unrestricted(user["scope"]):
         raise rights.RightsError("Переставлять документы в дне может только пользователь с доступом ко всем "
                                  "организациям и складам: в дне могут быть документы, которые вам не видны")
-    docs.move_in_day(conn, doc_id, body.position, allow_closed=_closed(user))
+    with conn.transaction():
+        before = docs.get_document(conn, doc_id)
+        docs.move_in_day(conn, doc_id, body.position, allow_closed=_closed(user))
+        audit.document_event(conn, actor(request, user), "doc_moved", before, docs.get_document(conn, doc_id),
+                             details={"day_order": {"old": before["day_order"], "new": body.position}})
     return _full(conn, doc_id, user)

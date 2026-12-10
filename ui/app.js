@@ -715,6 +715,7 @@ async function documentScreen(id, newType) {
         : [readOnly ? "" : h("button", { onclick: () => save(false) }, "Записать"),
            readOnly || !canPost ? "" : h("button", { class: "primary", onclick: () => save(true) }, "Записать и провести")],
       id && !marked && canMark ? markButton("documents", doc) : "",
+      id && can("history.view") ? h("button", { onclick: () => location.hash = `#/history?kind=document&id=${id}` }, "История") : "",
       h("button", { onclick: () => history.back() }, "Назад"),
     ),
     !warehouses.length || !products.length || !organizations.length
@@ -727,7 +728,7 @@ async function documentScreen(id, newType) {
   }
   if (marked || readOnly) {  // помеченный документ или нет права изменять — только просмотр
     app.querySelectorAll("input, select, button").forEach(el => {
-      if (!(inClosed ? ["Назад"] : ["Снять пометку", "Назад", "Пометить на удаление", "Отменить проведение"]).includes(el.textContent)) el.disabled = true;
+      if (!(inClosed ? ["Назад", "История"] : ["Снять пометку", "Назад", "История", "Пометить на удаление", "Отменить проведение"]).includes(el.textContent)) el.disabled = true;
     });
     app.querySelectorAll("button").forEach(el => { if (["+ Строка", "Удалить", "Заполнить по изменению цен"].includes(el.textContent)) el.remove(); });
   }
@@ -860,6 +861,7 @@ async function route() {
     else if (parts[0] === "users") await usersScreen();
     else if (parts[0] === "user-rights") await userRightsScreen(Number(parts[1]));
     else if (parts[0] === "roles") await rolesScreen(params);
+    else if (parts[0] === "history") await historyScreen(params);
     else if (parts[0] === "password") passwordScreen(false);
     else if (parts[0] === "currencies") await currenciesScreen();
     else if (parts[0] === "vat-rates") await vatRatesScreen();
@@ -930,7 +932,7 @@ function showUser(state) {
     counterparties: () => can("counterparties.view"), products: () => can("products.view"),
     warehouses: () => can("warehouses.view"), prices: () => can("prices.view"), currencies: () => can("currencies.view"),
     "vat-rates": () => can("vat_rates.view"), deletion: () => currentUser.rights.some(r => r.endsWith(".delete")),
-    users: () => can("users.view"), roles: () => can("users.view") };
+    users: () => can("users.view"), roles: () => can("users.view"), history: () => can("history.view") };
   document.querySelectorAll("nav a[href^='#/']").forEach(a => {
     const check = NAV[a.getAttribute("href").slice(2)];
     a.hidden = !currentUser || (check && !check());
@@ -1103,6 +1105,79 @@ async function rolesScreen(params) {
       current.builtin && current.changed ? h("button", { onclick: reset }, "Вернуть как было") : "",
       h("button", { onclick: copy }, "Скопировать в новую роль"),
       current.builtin ? "" : h("button", { onclick: del }, "Удалить роль")) : "");
+}
+
+// ---------- История изменений ----------
+
+const EVENTS = {
+  login: "Вход", login_failed: "Неудачный вход", logout: "Выход",
+  user_created: "Новый пользователь", user_changed: "Изменён пользователь", user_blocked: "Заблокирован",
+  user_unblocked: "Разблокирован", password_reset: "Сброшен пароль", password_changed: "Сменён пароль",
+  access_changed: "Изменены права", role_created: "Новая роль", role_changed: "Изменена роль", role_deleted: "Удалена роль",
+  closed_until_changed: "Дата запрета изменения",
+  doc_created: "Создан", doc_changed: "Изменён", doc_posted: "Проведён", doc_unposted: "Отменено проведение",
+  doc_marked: "Помечен на удаление", doc_unmarked: "Снята пометка", doc_deleted: "Удалён", doc_moved: "Переставлен в дне",
+  catalog_created: "Создан", catalog_changed: "Изменён", catalog_marked: "Помечен на удаление",
+  catalog_unmarked: "Снята пометка", catalog_deleted: "Удалён",
+  rate_set: "Курс", rate_deleted: "Удалён курс", price_set: "Цена", price_deleted: "Удалена цена",
+  export: "Выгрузка", print: "Печать",
+};
+const KINDS = { document: "Документ", user: "Пользователь", role: "Роль", organization: "Организация",
+  counterparty: "Контрагент", product: "Товар", warehouse: "Склад", currency: "Валюта", vat_rate: "Ставка НДС",
+  price_kind: "Вид цен", price: "Цена" };
+const FIELDS = { doc_date: "дата", warehouse_id: "склад", counterparty_id: "контрагент", currency_id: "валюта",
+  prices_include_vat: "цены с НДС", supplier_doc_number: "№ документа поставщика", supplier_doc_date: "дата документа поставщика",
+  number: "номер", amount: "сумма", vat_amount: "НДС", posted: "проведён", product_id: "товар", quantity: "количество",
+  price: "цена", old_price: "старая цена", vat_rate_id: "ставка НДС", name: "наименование", code: "код",
+  full_name: "имя", blocked: "заблокирован", roles: "роли", overrides: "личные исключения",
+  organizations: "организации", warehouses: "склады", closed_until: "дата запрета", rights: "права",
+  vat_payer: "плательщик НДС", cost_method: "себестоимость", prefix: "префикс", rate: "курс", multiplicity: "кратность" };
+
+// Названия вместо внутренних номеров: товар, склад, роль… (что пользователь может видеть).
+async function historyNames() {
+  const get = async (url, key) => { try { return Object.fromEntries((await api("GET", url)).map(x => [x.id, x[key || "name"]])); } catch { return {}; } };
+  const [product_id, warehouse_id, counterparty_id, currency_id, vat_rate_id, roles, organizations] = await Promise.all([
+    get("/api/products"), get("/api/warehouses"), get("/api/counterparties"), get("/api/currencies", "code"),
+    get("/api/vat-rates"), can("users.view") ? get("/api/roles") : {}, get("/api/organizations")]);
+  return { product_id, warehouse_id, counterparty_id, currency_id, vat_rate_id, roles, organizations, warehouses: warehouse_id };
+}
+let NAMES = {};
+
+function changeText(c) {
+  const named = (f, x) => NAMES[f] && x != null ? (Array.isArray(x) ? x.map(i => NAMES[f][i] || i).join(", ") : NAMES[f][x] || x) : x;
+  const v = x => x === null || x === undefined || x === "" || (Array.isArray(x) && !x.length) ? "пусто"
+    : x === true ? "да" : x === false ? "нет" : typeof x === "object" ? JSON.stringify(x) : String(x);
+  if (c.added) return `строка ${c.line} добавлена`;
+  if (c.removed) return `строка ${c.line} удалена`;
+  return (c.line ? `строка ${c.line}, ` : "") + `${FIELDS[c.field] || c.field}: ${v(named(c.field, c.old))} → ${v(named(c.field, c.new))}`;
+}
+
+async function historyScreen(params) {
+  const start = h("input", { type: "date", value: params.get("start") || monthStart() });
+  const end = h("input", { type: "date", value: params.get("end") || today() });
+  const kind = params.get("kind"), id = params.get("id");
+  const q = kind ? `object_kind=${kind}&object_id=${id}` : `start=${start.value}&end=${end.value}`;
+  const [events, names] = await Promise.all([api("GET", `/api/history?${q}`), historyNames()]);
+  NAMES = names;
+  const reload = () => { location.hash = `#/history?start=${start.value}&end=${end.value}`; };
+  const fmtAt = t => fmtDate(t.slice(0, 10)) + " " + new Date(t).toLocaleTimeString("ru-RU");
+  app.replaceChildren(
+    h("h1", {}, kind ? `История: ${events[0] ? events[0].object_name : ""}` : "История изменений"),
+    kind ? h("p", {}, h("a", { href: "#/history" }, "Вся история")) :
+      h("div", { class: "toolbar" }, field("С", start), field("По", end), h("button", { onclick: reload }, "Показать")),
+    h("p", { class: "muted" }, "История ведётся всегда и только дополняется: изменить или удалить запись нельзя. " +
+      "Показаны последние 500 событий, новые сверху."),
+    h("table", {}, h("tr", {}, h("th", {}, "Когда"), h("th", {}, "Кто"), h("th", {}, "Что"), h("th", {}, "Объект"), h("th", {}, "Подробности")),
+      events.length ? events.map(e => h("tr", { class: e.event === "login_failed" ? "marked-red" : "" },
+        h("td", {}, fmtAt(e.at)), h("td", {}, e.user_login || h("span", { class: "muted" }, "—"),
+          e.client_addr ? h("div", { class: "muted" }, e.client_addr) : ""),
+        h("td", {}, EVENTS[e.event] || e.event, e.closed_period ? h("div", { class: "badge deleted" }, "закрытый период") : ""),
+        h("td", {}, e.object_kind ? `${KINDS[e.object_kind] || e.object_kind}: ` : "",
+          e.object_kind === "document" && e.event !== "doc_deleted" ? h("a", { href: `#/document/${e.object_id}` }, e.object_name || "") : (e.object_name || "")),
+        h("td", { class: "muted" },
+          e.details.login ? h("div", {}, `введён логин: ${e.details.login}`) : "",
+          (e.details.changes || []).map(c => h("div", {}, changeText(c))))))
+      : h("tr", {}, h("td", { colspan: 5, class: "muted" }, "Событий нет"))));
 }
 
 async function startApp() {

@@ -1,9 +1,9 @@
 """Вход, выход, первый запуск, смена своего пароля."""
 from fastapi import APIRouter, Depends, Request, Response
 
-from core import rights, users
+from core import audit, rights, users
 
-from ..deps import SESSION_COOKIE, get_conn
+from ..deps import SESSION_COOKIE, actor, get_conn
 from ..schemas import AuthState, LoginIn, PasswordChange, SetupIn
 
 router = APIRouter(prefix="/auth", tags=["Вход"])
@@ -33,20 +33,36 @@ def state(request: Request, conn=Depends(get_conn)):
 @router.post("/setup", response_model=AuthState)
 def setup(body: SetupIn, request: Request, response: Response, conn=Depends(get_conn)):
     """Первый запуск: создать администратора и сразу войти."""
-    uid = users.setup_first_admin(conn, body.login, body.full_name, body.password)
+    with conn.transaction():
+        uid = users.setup_first_admin(conn, body.login, body.full_name, body.password)
+        user = users.get_user(conn, uid)
+        audit.record(conn, actor(request, user), "user_created", object_kind="user", object_id=uid,
+                     object_name=user["full_name"], details={"first_user": True, "roles": user["roles"]})
     _set_cookie(response, users.create_session(conn, uid))
     return _state(request, conn, users.get_user(conn, uid))
 
 
 @router.post("/login", response_model=AuthState)
 def login(body: LoginIn, request: Request, response: Response, conn=Depends(get_conn)):
-    user = users.authenticate(conn, body.login, body.password)
+    try:
+        user = users.authenticate(conn, body.login, body.password)
+    except users.AuthError as e:
+        # Неудачный вход: введённый логин (без пароля) и адрес компьютера.
+        audit.record(conn, actor(request, None), "login_failed", object_kind="user",
+                     details={"login": body.login, "reason": str(e)})
+        raise
+    audit.record(conn, actor(request, user), "login", object_kind="user", object_id=user["id"],
+                 object_name=user["full_name"])
     _set_cookie(response, users.create_session(conn, user["id"]))
     return _state(request, conn, user)
 
 
 @router.post("/logout", status_code=204)
 def logout(request: Request, response: Response, conn=Depends(get_conn)):
+    user = users.session_user(conn, request.cookies.get(SESSION_COOKIE))
+    if user:
+        audit.record(conn, actor(request, user), "logout", object_kind="user", object_id=user["id"],
+                     object_name=user["full_name"])
     users.end_session(conn, request.cookies.get(SESSION_COOKIE))
     response.delete_cookie(SESSION_COOKIE, path="/")
 
@@ -59,5 +75,8 @@ def change_password(body: PasswordChange, request: Request, conn=Depends(get_con
         user = users.dev_user(conn)
     if user is None:
         raise users.AuthError("Войдите в программу")
-    users.change_own_password(conn, user["id"], body.old_password, body.new_password)
+    with conn.transaction():
+        users.change_own_password(conn, user["id"], body.old_password, body.new_password)
+        audit.record(conn, actor(request, user), "password_changed", object_kind="user", object_id=user["id"],
+                     object_name=user["full_name"])
     return _state(request, conn, users.get_user(conn, user["id"]))
