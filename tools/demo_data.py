@@ -6,9 +6,9 @@
 """
 from datetime import datetime
 
-from core import catalogs, counterparties, currencies, db, organizations, prices, vat
+from core import catalogs, counterparties, currencies, db, organizations, prices, retail as retail_lines, vat
 from core import documents as docs
-from core.documents import ISSUE, PURCHASE, RECEIPT, SALE, Line
+from core.documents import ISSUE, PURCHASE, RECEIPT, REVALUATION, SALE, Line
 
 
 def main():
@@ -56,6 +56,23 @@ def main():
         counterparty_id=import_supplier)
     doc(ISSUE, 6, keller, main_wh, [(sugar, 2)])                                  # порча
     doc(SALE, 7, dubois, branch, [(coffee, 5, 560)], post=False)
+
+    # Розница: метод «по цене продажи», магазин со своим видом цен.
+    shop_org = organizations.create_organization(conn, "Clara Retail Shop", "КР")
+    organizations.set_cost_method(conn, shop_org, "retail")
+    shop = catalogs.create_warehouse(conn, "SH-01", "Shop (Clara Retail)")
+    shop_kind = prices.create_kind(conn, "Магазин")
+    prices.set_warehouse_kind(conn, shop, shop_kind)
+    for product, r in ((coffee, 600), (tea, 160), (sugar, 80)):
+        prices.set_price(conn, shop_kind, product, datetime(2026, 12, 1).date(), r)
+    prices.set_price(conn, shop_kind, sugar, datetime(2026, 12, 9).date(), 70)      # уценка сахара
+    doc(PURCHASE, 2, shop_org, shop, [(coffee, 10, 380), (tea, 20, 100), (sugar, 30, 50)])
+    doc(SALE, 4, shop_org, shop, [(coffee, 3, 600), (tea, 5, 160)])
+    reval = retail_lines.revaluation_lines(conn, shop_org, shop, datetime(2026, 12, 9).date())
+    docs.create_document(conn, REVALUATION, None, datetime(2026, 12, 9, 8, 0), shop,
+                         [Line(r["product_id"], r["quantity"], r["price"], old_price=r["old_price"]) for r in reval],
+                         post=True, organization_id=shop_org)
+    doc(SALE, 9, shop_org, shop, [(sugar, 10, 70)])
     print("Демо-данные загружены")
 
 

@@ -73,7 +73,8 @@ class OrganizationIn(BaseModel):
     name: str
     prefix: str | None = None  # пусто — программа подберёт по названию
     vat_payer: bool | None = None  # не передано — не менять (новая — плательщик)
-    cost_method: Literal["average", "fifo"] | None = None  # не передано — не менять (новая — средняя)
+    cost_method: Literal["average", "fifo", "retail"] | None = None  # не передано — не менять (новая — средняя)
+    margin_includes_vat: bool | None = None  # «по цене продажи»: НДС в наценке; не передано — не менять
 
 
 class Organization(BaseModel):
@@ -82,7 +83,8 @@ class Organization(BaseModel):
     prefix: str
     has_documents: bool  # есть документы — префикс менять нельзя
     vat_payer: bool
-    cost_method: str  # average — средневзвешенная, fifo — ФИФО
+    cost_method: str  # average — средневзвешенная, fifo — ФИФО, retail — по цене продажи
+    margin_includes_vat: bool  # «по цене продажи»: НДС входит в торговую наценку
     deletion_mark: bool
 
 
@@ -169,10 +171,11 @@ class LineIn(BaseModel):
     quantity: Decimal = Field(gt=0, max_digits=15, decimal_places=3)
     price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)  # в списании — пусто
     vat_rate_id: int | None = None  # пусто — ставка товара или по умолчанию
+    old_price: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=4)  # только в переоценке
 
 
 class DocumentIn(BaseModel):
-    doc_type: Literal["purchase", "sale", "receipt", "issue"]
+    doc_type: Literal["purchase", "sale", "receipt", "issue", "revaluation"]
     organization_id: int | None = None  # можно не указывать, если организация одна
     counterparty_id: int | None = None  # поставщик / покупатель
     doc_date: datetime
@@ -198,6 +201,7 @@ class Line(BaseModel):
     product: str
     quantity: Decimal
     price: Decimal | None
+    old_price: Decimal | None = None  # переоценка: старая цена
     vat_rate_id: int | None
     vat_rate: str | None
     amount: Decimal | None
@@ -205,7 +209,11 @@ class Line(BaseModel):
     net_amount: Decimal | None
     net_base: Decimal | None  # без НДС, в основной валюте
     vat_base: Decimal | None  # НДС в основной валюте
-    cost: Decimal | None  # стоимость по регистру (у проведённого): приход — из документа, расход — по средней
+    cost: Decimal | None  # себестоимость по регистру (у проведённого): приход — из документа, расход — по методу
+    # Метод «по цене продажи» (у проведённого): продажная стоимость, НДС и наценка в ней.
+    retail_value: Decimal | None = None
+    retail_vat: Decimal | None = None
+    retail_margin: Decimal | None = None
 
 
 class Document(BaseModel):
@@ -304,3 +312,22 @@ class TurnoverRow(BaseModel):
     receipt_amount: Decimal
     expense_amount: Decimal
     closing_amount: Decimal
+
+
+class RevaluationLine(BaseModel):
+    product_id: int
+    product: str
+    quantity: Decimal
+    old_price: Decimal
+    price: Decimal
+
+
+class RetailRow(BaseModel):
+    organization_id: int
+    organization: str
+    warehouse_id: int
+    warehouse: str
+    retail: Decimal  # продажная стоимость остатка (с НДС)
+    vat: Decimal     # НДС в ней
+    margin: Decimal  # торговая наценка
+    cost: Decimal    # себестоимость = продажная − НДС − наценка

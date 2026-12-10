@@ -3,7 +3,7 @@
 
 const TYPES = {
   purchase: "Поступление товаров", sale: "Реализация товаров",
-  receipt: "Оприходование товаров", issue: "Списание товаров",
+  receipt: "Оприходование товаров", issue: "Списание товаров", revaluation: "Переоценка товаров",
 };
 // В поступлении и реализации контрагент обязателен; в оприходовании и списании его нет.
 const COUNTERPARTY_LABEL = { purchase: "Поставщик", sale: "Покупатель" };
@@ -142,13 +142,19 @@ async function organizationsScreen() {
     const method = h("select", { disabled: o.has_documents,
       title: o.has_documents ? "Есть документы — метод изменить нельзя" : "" },
       Object.entries(COST_METHODS).map(([k, v]) => h("option", { value: k, selected: k === o.cost_method }, v)));
+    // Метод «по цене продажи»: входит ли НДС в торговую наценку (учётная политика, как и метод).
+    const marginVat = h("input", { type: "checkbox", checked: o.margin_includes_vat, disabled: o.has_documents });
+    const marginLabel = h("label", { class: "inline" }, marginVat, "НДС в наценке");
+    const showMargin = () => { marginLabel.style.display = method.value === "retail" ? "" : "none"; };
+    method.addEventListener("change", showMargin);
+    showMargin();
     const save = () => guarded(async () => {
       await api("PUT", `/api/organizations/${o.id}`, { name: n.value, prefix: p.value, vat_payer: payer.checked,
-        ...(o.has_documents ? {} : { cost_method: method.value }) });
+        ...(o.has_documents ? {} : { cost_method: method.value, margin_includes_vat: marginVat.checked }) });
       route();
     });
     return h("tr", { class: o.deletion_mark ? "marked" : "" }, h("td", {}, n), h("td", {}, p),
-      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method),
+      h("td", {}, h("label", { class: "inline" }, payer, "плательщик НДС")), h("td", {}, method, " ", marginLabel),
       h("td", { class: "muted" }, o.has_documents ? "есть документы" : "документов нет"),
       h("td", {}, h("button", { onclick: save }, "Сохранить"), " ", markButton("organizations", o)));
   });
@@ -347,7 +353,7 @@ async function pricesScreen(params) {
 
 // ---------- Ставки НДС ----------
 
-const COST_METHODS = { average: "Средневзвешенная", fifo: "ФИФО" };
+const COST_METHODS = { average: "Средневзвешенная", fifo: "ФИФО", retail: "По цене продажи" };
 const VAT_KINDS = { rate: "Процент", exempt: "Не облагается", not_payer: "Без НДС (не плательщик)" };
 
 async function vatRatesScreen() {
@@ -451,6 +457,7 @@ async function documentsScreen(params) {
       h("button", { class: "primary", onclick: () => location.hash = "#/document/new/sale" }, "+ Реализация"),
       h("button", { onclick: () => location.hash = "#/document/new/receipt" }, "+ Оприходование"),
       h("button", { onclick: () => location.hash = "#/document/new/issue" }, "+ Списание"),
+      h("button", { onclick: () => location.hash = "#/document/new/revaluation" }, "+ Переоценка"),
     ),
     type.value ? h("p", { class: "muted" }, "Перестановка в дне доступна, когда показаны все виды документов.") : "",
     h("table", {},
@@ -463,7 +470,7 @@ async function documentsScreen(params) {
 
 // ---------- Форма документа ----------
 
-const WITH_PRICES = ["purchase", "sale", "receipt"];  // в списании цен нет: себестоимость считает программа
+const WITH_PRICES = ["purchase", "sale", "receipt", "revaluation"];  // в списании цен нет: себестоимость считает программа
 const WITH_VAT = ["purchase", "sale"];               // оприходование — без НДС, в основной валюте
 
 async function documentScreen(id, newType) {
@@ -479,6 +486,7 @@ async function documentScreen(id, newType) {
   };
   const withPrices = WITH_PRICES.includes(doc.doc_type);
   const withVat = WITH_VAT.includes(doc.doc_type);
+  const isReval = doc.doc_type === "revaluation";  // строки: старая и новая цена продажи
   // Себестоимость расхода видна у проведённой реализации и списания.
   const showCost = !!id && doc.posted && ["sale", "issue"].includes(doc.doc_type);
 
@@ -514,17 +522,19 @@ async function documentScreen(id, newType) {
         `${p.name} (${p.code})${markedSuffix(p)}`)));
     const qty = h("input", { type: "number", step: "0.001", min: "0", value: ln.quantity ? Number(ln.quantity) : "" });
     const price = h("input", { type: "number", step: "0.01", min: "0", value: ln.price != null ? Number(ln.price) : "" });
+    const oldPrice = h("input", { type: "number", step: "0.01", min: "0", value: ln.old_price != null ? Number(ln.old_price) : "" });
     const rate = h("select", {}, h("option", { value: "" }, "по товару"),
       selectable(rates, ln.vat_rate_id).map(r => h("option", { value: r.id, selected: r.id === ln.vat_rate_id }, r.name + markedSuffix(r))));
     const amount = h("td", { class: "num" }, ln.amount != null ? fmtMoney(ln.amount) : "");
     const vatCell = h("td", { class: "num" }, ln.vat_amount != null ? fmtMoney(ln.vat_amount) : "");
     const costCell = h("td", { class: "num money" }, ln.cost != null ? fmtMoney(ln.cost) : "");
     const tr = h("tr", {}, h("td", { class: "num" }), h("td", {}, prod), h("td", {}, qty),
-      withPrices ? [h("td", {}, price), amount] : "", withVat ? [h("td", {}, rate), vatCell] : "",
+      isReval ? h("td", {}, oldPrice) : "", withPrices ? [h("td", {}, price), amount] : "", withVat ? [h("td", {}, rate), vatCell] : "",
       showCost ? costCell : "",
       h("td", {}, h("button", { onclick: () => { tr.remove(); renumber(); recalc(); } }, "Удалить")));
     tr.read = () => ({ product_id: Number(prod.value), quantity: qty.value,
-      price: withPrices ? price.value : null, vat_rate_id: withVat && rate.value ? Number(rate.value) : null });
+      price: withPrices ? price.value : null, vat_rate_id: withVat && rate.value ? Number(rate.value) : null,
+      ...(isReval ? { old_price: oldPrice.value } : {}) });
     // В реализации цена подставляется из цен склада (если пользователь её ещё не ввёл).
     if (doc.doc_type === "sale") prod.addEventListener("change", async () => {
       if (price.value !== "" || !prod.value || !wh.value) return;
@@ -543,7 +553,8 @@ async function documentScreen(id, newType) {
   if (!doc.lines.length) addLine();
 
   const readLines = () => [...linesBody.children].map(tr => tr.read());
-  const complete = l => l.product_id && Number(l.quantity) > 0 && (!withPrices || l.price !== "");
+  const complete = l => l.product_id && Number(l.quantity) > 0 && (!withPrices || l.price !== "") &&
+    (!isReval || l.old_price !== "");
   const collect = () => {
     const lines = readLines();
     if (lines.some(l => !complete(l))) {
@@ -562,6 +573,10 @@ async function documentScreen(id, newType) {
   const showTotals = (d) => {
     if (!withPrices) { totals.replaceChildren(); return; }
     if (!d || d.amount == null) { totals.replaceChildren(h("span", { class: "muted" }, "Итоги появятся, когда в строках будут товар, количество и цена")); return; }
+    if (isReval) {
+      totals.replaceChildren(h("strong", {}, `Сумма переоценки: ${fmtMoney(d.amount)} ${d.currency}` +
+        (Number(d.amount) < 0 ? " (уценка)" : ""))); return;
+    }
     const parts = [`Итого: ${fmtMoney(d.amount)} ${d.currency}`];
     if (withVat) parts.push(d.prices_include_vat ? `в т. ч. НДС ${fmtMoney(d.vat_amount)}` : `НДС ${fmtMoney(d.vat_amount)} (сверху)`);
     if (d.currency !== base.code) {
@@ -615,6 +630,16 @@ async function documentScreen(id, newType) {
     location.hash = `#/document/${saved.id}`;
     if (id) route();
   });
+  // Переоценка: строки по изменению цен склада на дату документа (остаток на начало дня).
+  const fill = () => guarded(async () => {
+    if (!org.value) throw new Error("Выберите организацию");
+    const rows = await api("GET", `/api/documents/revaluation-lines?organization_id=${org.value}` +
+      `&warehouse_id=${wh.value}&on=${date.value.slice(0, 10)}`);
+    if (!rows.length) throw new Error("На эту дату цены продажи на складе не менялись (или товара нет в остатке)");
+    linesBody.replaceChildren();
+    rows.forEach(addLine);
+    recalc();
+  });
   const unpost = () => guarded(async () => { await api("POST", `/api/documents/${id}/unpost`); route(); });
   const marked = !!doc.deletion_mark;
 
@@ -629,13 +654,18 @@ async function documentScreen(id, newType) {
       withVat ? [field("Валюта", currency), h("label", { class: "inline" }, incl, "цены включают НДС")] : ""),
     doc.doc_type === "issue" ? h("p", { class: "muted" }, "В списании цены не указываются: себестоимость списанного товара считает программа.") : "",
     doc.doc_type === "receipt" ? h("p", { class: "muted" }, `Оприходование — в ${base.code}, без НДС; цена — учётная стоимость товара.`) : "",
+    isReval ? h("p", { class: "muted" }, "Переоценка — для организаций с методом «По цене продажи». Цены продажи с НДС, " +
+      `в ${base.code}; количество — остаток товара. Разница продажной стоимости идёт в торговую наценку (и НДС в ней). ` +
+      "Ставьте переоценку первой в дне, до продаж по новой цене.") : "",
     h("table", {}, h("thead", {}, h("tr", {}, h("th", { class: "num" }, "№"), h("th", {}, "Товар"),
-      h("th", {}, "Количество"), withPrices ? [h("th", {}, "Цена"), h("th", { class: "num" }, "Сумма")] : "",
+      h("th", {}, "Количество"), isReval ? h("th", {}, "Старая цена") : "",
+      withPrices ? [h("th", {}, isReval ? "Новая цена" : "Цена"), h("th", { class: "num" }, "Сумма")] : "",
       withVat ? [h("th", {}, "Ставка НДС"), h("th", { class: "num" }, "НДС")] : "",
       showCost ? h("th", { class: "num" }, `Себестоимость, ${base.code}`) : "", h("th", {}, ""))), linesBody),
     totals,
     h("div", { class: "toolbar" },
       h("button", { onclick: () => addLine() }, "+ Строка"),
+      isReval ? h("button", { onclick: fill }, "Заполнить по изменению цен") : "",
       h("span", { style: "flex:1" }),
       marked ? markButton("documents", doc)
       : doc.posted
@@ -678,6 +708,9 @@ async function balancesScreen(params) {
   const rows = await api("GET", `/api/stock/balances?on=${on.value}&boundary=${boundary.value}` +
     (org.value ? `&organization_id=${org.value}` : ""));
   const reload = () => { location.hash = `#/balances?on=${on.value}&boundary=${boundary.value}&org=${org.value}`; };
+  // Розница («по цене продажи»): товар учитывается в ценах продажи, наценка и НДС — по складу.
+  const retail = boundary.value === "end" ? await api("GET", `/api/stock/retail?on=${on.value}` +
+    (org.value ? `&organization_id=${org.value}` : "")) : [];
   app.replaceChildren(
     h("h1", {}, "Остатки товаров"),
     h("div", { class: "toolbar" }, field("Дата", on), field("Момент", boundary), field("Организация", org),
@@ -688,7 +721,14 @@ async function balancesScreen(params) {
         h("td", { class: "num" }, fmtQty(r.balance)), h("td", { class: "num" }, fmtMoney(r.amount)),
         h("td", { class: "num" }, Number(r.balance) ? fmtMoney(r.amount / r.balance) : "")))
         : h("tr", {}, h("td", { colspan: 6, class: "muted" }, "Остатков нет"))),
-    h("p", { class: "muted" }, "Стоимость — в основной валюте, по средней себестоимости отдельно для каждой организации и склада."),
+    h("p", { class: "muted" }, "Стоимость — в основной валюте, по себестоимости отдельно для каждой организации и склада. " +
+      "У организаций с методом «По цене продажи» — в ценах продажи (с НДС); их себестоимость — в таблице ниже."),
+    retail.length ? h("div", {}, h("h2", {}, "Торговая наценка (метод «По цене продажи»)"),
+      h("table", {}, h("tr", {}, h("th", {}, "Организация"), h("th", {}, "Склад"), h("th", { class: "num" }, "В ценах продажи"),
+        h("th", { class: "num" }, "НДС в них"), h("th", { class: "num" }, "Наценка"), h("th", { class: "num" }, "Себестоимость")),
+        retail.map(r => h("tr", {}, h("td", {}, r.organization), h("td", {}, r.warehouse),
+          h("td", { class: "num" }, fmtMoney(r.retail)), h("td", { class: "num" }, fmtMoney(r.vat)),
+          h("td", { class: "num" }, fmtMoney(r.margin)), h("td", { class: "num" }, fmtMoney(r.cost)))))) : "",
   );
 }
 

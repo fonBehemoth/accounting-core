@@ -27,6 +27,8 @@ def create_organization(body: OrganizationIn, conn=Depends(get_conn)):
             orgs.set_vat_payer(conn, org_id, body.vat_payer)
         if body.cost_method is not None:
             orgs.set_cost_method(conn, org_id, body.cost_method)
+        if body.margin_includes_vat is not None:
+            orgs.set_margin_includes_vat(conn, org_id, body.margin_includes_vat)
     return orgs.get_organization(conn, org_id)
 
 
@@ -39,4 +41,6 @@ def update_organization(organization_id: int, body: OrganizationIn, conn=Depends
             orgs.set_vat_payer(conn, organization_id, body.vat_payer)
         if body.cost_method is not None:
             orgs.set_cost_method(conn, organization_id, body.cost_method)
+        if body.margin_includes_vat is not None:
+            orgs.set_margin_includes_vat(conn, organization_id, body.margin_includes_vat)
     return orgs.get_organization(conn, organization_id)

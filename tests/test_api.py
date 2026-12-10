@@ -235,3 +235,28 @@ def test_prices_api(client, ids):
                                                         "on": "2026-11-30"}).json() is None
     wh = client.put(f"/api/warehouses/{ids['wh']}", json={"code": "WH-01", "name": "Main", "price_kind_id": kind["id"]})
     assert wh.json()["price_kind_id"] == kind["id"]
+
+
+def test_retail_method_api(client, ids):
+    org_id = client.get("/api/organizations").json()[0]["id"]
+    org = client.put(f"/api/organizations/{org_id}", json={
+        "name": "Keller Logistics LLC", "cost_method": "retail", "margin_includes_vat": True}).json()
+    assert (org["cost_method"], org["margin_includes_vat"]) == ("retail", True)
+    kind = client.post("/api/price-kinds", json={"name": "Розничная"}).json()
+    for day, price in (("2026-12-01", "15"), ("2026-12-05", "18")):
+        client.post("/api/prices", json={"price_kind_id": kind["id"], "product_id": ids["coffee"],
+                                         "price_date": day, "price": price})
+    assert doc(client, ids, "receipt", 1, 10).status_code == 201    # себестоимость 10, цена продажи 15
+    lines = client.get("/api/documents/revaluation-lines", params={
+        "organization_id": org_id, "warehouse_id": ids["wh"], "on": "2026-12-05"}).json()
+    assert [(ln["quantity"], ln["old_price"], ln["price"]) for ln in lines] == [("10.000", "15.0000", "18.0000")]
+    r = client.post("/api/documents", json={
+        "doc_type": "revaluation", "doc_date": "2026-12-05T08:00:00", "warehouse_id": ids["wh"], "post": True,
+        "lines": [{k: ln[k] for k in ("product_id", "quantity", "old_price", "price")} for ln in lines]})
+    assert r.status_code == 201, r.text
+    assert r.json()["number"].split("-")[1] == "ПЦ" and r.json()["amount"] == "30.00"
+    [row] = client.get("/api/stock/retail").json()
+    assert (row["retail"], row["vat"], row["margin"], row["cost"]) == ("180.00", "30.00", "50.00", "100.00")
+    issue = doc(client, ids, "issue", 6, 4).json()
+    ln = issue["lines"][0]
+    assert (ln["retail_value"], ln["retail_vat"], ln["retail_margin"], ln["cost"]) == ("72.00", "12.00", "20.00", "40.00")

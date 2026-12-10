@@ -16,19 +16,20 @@
 Порядок блокировок (чтобы не было взаимоблокировок): дни -> строка документа -> сочетания
 организация+склад+товар.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 
 import psycopg
 
-from . import currencies, numbering, pricing, register, vat
+from . import currencies, numbering, prices, pricing, register, vat
 from .errors import DocumentError, NegativeBalanceError
 
 PURCHASE = "purchase"  # Поступление товаров (от поставщика), контрагент обязателен
 SALE = "sale"          # Реализация товаров (покупателю), контрагент обязателен
 RECEIPT = "receipt"    # Оприходование товаров (ввод остатков, излишки), без контрагента
 ISSUE = "issue"        # Списание товаров (недостача, порча), без контрагента
+REVALUATION = "revaluation"  # Переоценка товаров в рознице (метод «по цене продажи»)
 
 # Какие виды документов увеличивают остаток, а какие уменьшают.
 _INCOMING = {PURCHASE, RECEIPT}
@@ -48,10 +49,13 @@ class Line:
     # в списании не указывается (себестоимость считает программа).
     price: Decimal | int | str | None = None
     vat_rate_id: int | None = None  # пусто — ставка товара или ставка по умолчанию
+    # Только в переоценке: старая цена продажи (price — новая), количество — остаток товара.
+    old_price: Decimal | int | str | None = None
 
 
 DOC_TYPES = {PURCHASE: "Поступление товаров", SALE: "Реализация товаров",
-             RECEIPT: "Оприходование товаров", ISSUE: "Списание товаров"}
+             RECEIPT: "Оприходование товаров", ISSUE: "Списание товаров",
+             REVALUATION: "Переоценка товаров"}
 
 
 def _check_counterparty(doc_type: str, counterparty_id: int | None) -> None:
@@ -303,10 +307,15 @@ def get_document(conn, doc_id: int) -> dict:
     if doc is None:
         raise DocumentError(f"Документ {doc_id} не найден")
     doc["lines"] = conn.execute(
-        "SELECT l.line_no, l.product_id, l.quantity, l.price, l.vat_rate_id, l.amount, l.vat_amount, "
-        "l.net_amount, l.net_base, l.vat_base, m.amount AS cost "
+        # cost — себестоимость строки; у организаций «по цене продажи» в регистре продажная стоимость,
+        # себестоимость = продажная стоимость − НДС − наценка (retail_value, retail_vat, retail_margin).
+        "SELECT l.line_no, l.product_id, l.quantity, l.price, l.old_price, l.vat_rate_id, l.amount, l.vat_amount, "
+        "l.net_amount, l.net_base, l.vat_base, m.amount - coalesce(r.vat, 0) - coalesce(r.margin, 0) AS cost, "
+        "CASE WHEN r.recorder_id IS NOT NULL THEN m.amount END AS retail_value, "
+        "r.vat AS retail_vat, r.margin AS retail_margin "
         "FROM document_line l LEFT JOIN reg_stock_movement m "
         "ON m.recorder_id = l.document_id AND m.line_no = l.line_no "
+        "LEFT JOIN reg_retail_movement r ON r.recorder_id = l.document_id AND r.line_no = l.line_no "
         "WHERE l.document_id = %s ORDER BY l.line_no",
         (doc_id,),
     ).fetchall()
@@ -394,10 +403,11 @@ def _write_lines(conn, doc_id: int, lines: list[Line]) -> None:
         raise DocumentError("В документе нет строк")
     with conn.cursor() as cur:
         cur.executemany(
-            "INSERT INTO document_line (document_id, line_no, product_id, quantity, price, vat_rate_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "INSERT INTO document_line (document_id, line_no, product_id, quantity, price, vat_rate_id, "
+            "old_price) VALUES (%s, %s, %s, %s, %s, %s, %s)",
             [(doc_id, i, ln.product_id, Decimal(str(ln.quantity)),
-              None if ln.price is None else Decimal(str(ln.price)), ln.vat_rate_id)
+              None if ln.price is None else Decimal(str(ln.price)), ln.vat_rate_id,
+              None if ln.old_price is None else Decimal(str(ln.old_price)))
              for i, ln in enumerate(lines, 1)],
         )
 
@@ -411,11 +421,16 @@ def _recalculate(conn, doc_id: int, check_marks: bool = False, keep_rates=frozen
     """
     doc = conn.execute("SELECT * FROM document WHERE id = %s", (doc_id,)).fetchone()
     lines = conn.execute(
-        "SELECT l.line_no, l.quantity, l.price, l.vat_rate_id, p.vat_rate_id AS product_rate, p.name "
+        "SELECT l.line_no, l.quantity, l.price, l.old_price, l.vat_rate_id, p.vat_rate_id AS product_rate, p.name "
         "FROM document_line l JOIN catalog_product p ON p.id = l.product_id "
         "WHERE l.document_id = %s ORDER BY l.line_no", (doc_id,)).fetchall()
     kind = doc["doc_type"]
     title = DOC_TYPES[kind]
+    if kind == REVALUATION:
+        _recalculate_revaluation(conn, doc, lines)
+        return
+    if any(ln["old_price"] is not None for ln in lines):
+        raise DocumentError(f"В документе «{title}» старая цена не указывается")
     if kind not in _WITH_PRICES:
         if any(ln["price"] is not None for ln in lines):
             raise DocumentError(f"В документе «{title}» цена не указывается: себестоимость считает программа")
@@ -452,6 +467,36 @@ def _recalculate(conn, doc_id: int, check_marks: bool = False, keep_rates=frozen
         "WHERE id = %s", (rate, multiplicity, total, total_vat, doc_id))
 
 
+def _recalculate_revaluation(conn, doc, lines) -> None:
+    """Переоценка: только организация «по цене продажи», основная валюта, без НДС.
+    Сумма строки = количество × (новая цена − старая цена), может быть отрицательной (уценка)."""
+    org = conn.execute("SELECT name, cost_method FROM catalog_organization WHERE id = %s",
+                       (doc["organization_id"],)).fetchone()
+    if org["cost_method"] != "retail":
+        raise DocumentError(f"Переоценка нужна только организациям с методом «По цене продажи»; "
+                            f"у «{org['name']}» другой метод себестоимости")
+    base = currencies.base_currency(conn)
+    if doc["currency_id"] != base["id"]:
+        raise DocumentError(f"Переоценка оформляется только в основной валюте ({base['code']})")
+    if doc["prices_include_vat"] or any(ln["vat_rate_id"] for ln in lines):
+        raise DocumentError("В переоценке ставка НДС не указывается: НДС выделяется по ставке товара")
+    amounts = []
+    for ln in lines:
+        where = f"Строка {ln['line_no']} («{ln['name']}»)"
+        if ln["price"] is None or ln["old_price"] is None:
+            raise DocumentError(f"{where}: укажите старую и новую цену")
+        if ln["price"] == ln["old_price"]:
+            raise DocumentError(f"{where}: новая цена равна старой — строка не нужна")
+        amounts.append(pricing.round_money(ln["quantity"] * (ln["price"] - ln["old_price"]), base["decimals"]))
+    with conn.cursor() as cur:
+        cur.executemany(
+            "UPDATE document_line SET amount = %s, vat_amount = NULL, net_amount = NULL, net_base = %s, "
+            "vat_base = NULL WHERE document_id = %s AND line_no = %s",
+            [(a, a, doc["id"], ln["line_no"]) for a, ln in zip(amounts, lines)])
+    conn.execute("UPDATE document SET currency_rate = 1, currency_multiplicity = 1, amount = %s, "
+                 "vat_amount = NULL WHERE id = %s", (sum(amounts), doc["id"]))
+
+
 def _line_rates(conn, doc, lines, check_marks: bool, keep_rates) -> list[dict]:
     """Ставка НДС каждой строки: указанная, иначе ставка товара, иначе ставка по умолчанию.
 
@@ -480,19 +525,55 @@ def _line_rates(conn, doc, lines, check_marks: bool, keep_rates) -> list[dict]:
     return result
 
 
+def _retail_movement(conn, doc, m: register.Movement, payer: bool) -> register.Movement:
+    """Метод «по цене продажи»: товар приходует по цене продажи склада на дату документа (с НДС).
+
+    Наценка прихода = продажная стоимость − НДС в ней − себестоимость. У переоценки вся разница
+    продажной стоимости — НДС и наценка. У расхода НДС и наценку распределяет регистр.
+    """
+    if m.movement == register.EXPENSE:
+        return replace(m, retail_vat=Decimal(0), retail_margin=Decimal(0))
+    decimals = currencies.base_currency(conn)["decimals"]
+    if doc["doc_type"] == REVALUATION:
+        retail = m.amount
+    else:
+        price = prices.sale_price(conn, doc["warehouse_id"], m.product_id, doc["doc_day"],
+                                  True if payer else None)
+        if price is None:
+            name = conn.execute("SELECT name FROM catalog_product WHERE id = %s", (m.product_id,)).fetchone()["name"]
+            raise DocumentError(f"Нет цены продажи товара «{name}» на {doc['doc_day']:%d.%m.%Y} в виде цен склада: "
+                                "при методе «По цене продажи» товар приходуется по цене продажи")
+        retail = pricing.round_money(m.quantity * price["price"], decimals)
+    percent = _product_vat_percent(conn, m.product_id) if payer else Decimal(0)
+    vat_part = pricing.round_money(retail * percent / (100 + percent), decimals)
+    return replace(m, amount=retail, retail_vat=vat_part, retail_margin=retail - vat_part - m.amount
+                   if doc["doc_type"] != REVALUATION else retail - vat_part)
+
+
+def _product_vat_percent(conn, product_id: int) -> Decimal:
+    row = conn.execute(
+        "SELECT coalesce(r.percent, 0) AS percent FROM catalog_vat_rate r WHERE r.id = coalesce("
+        "(SELECT vat_rate_id FROM catalog_product WHERE id = %s), "
+        "(SELECT id FROM catalog_vat_rate WHERE is_default))", (product_id,)).fetchone()
+    return Decimal(row["percent"]) if row else Decimal(0)
+
+
 def _post(conn, doc_id: int) -> None:
     """Обработка проведения: строки документа -> движения регистра."""
     doc = get_document(conn, doc_id)
-    kind = register.RECEIPT if doc["doc_type"] in _INCOMING else register.EXPENSE
+    kind = register.RECEIPT if doc["doc_type"] in _INCOMING | {REVALUATION} else register.EXPENSE
     # Стоимость прихода — сумма без НДС в основной валюте. Организация — не плательщик НДС:
     # входящий НДС ей не возмещается и входит в стоимость товара.
-    payer = conn.execute("SELECT vat_payer FROM catalog_organization WHERE id = %s",
-                         (doc["organization_id"],)).fetchone()["vat_payer"]
+    org = conn.execute("SELECT vat_payer, cost_method FROM catalog_organization WHERE id = %s",
+                       (doc["organization_id"],)).fetchone()
+    payer = org["vat_payer"]
     movements = [
         register.Movement(kind, doc["doc_day"], doc["organization_id"], doc["warehouse_id"],
-                          ln["product_id"], ln["quantity"],
+                          ln["product_id"], Decimal(0) if doc["doc_type"] == REVALUATION else ln["quantity"],
                           None if kind == register.EXPENSE else ln["net_base"] + (0 if payer else ln["vat_base"]))
         for ln in doc["lines"]
     ]
+    if org["cost_method"] == "retail":
+        movements = [_retail_movement(conn, doc, m, payer) for m in movements]
     register.write_movements(conn, doc_id, movements)
     conn.execute("UPDATE document SET posted = true WHERE id = %s", (doc_id,))

@@ -69,8 +69,11 @@ CREATE TABLE catalog_organization (
     name        varchar(150) NOT NULL,
     prefix      varchar(3)   NOT NULL UNIQUE,
     vat_payer   boolean      NOT NULL DEFAULT true,  -- плательщик НДС
-    -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО.
-    cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo')),
+    -- Метод оценки выбытия запасов (учётная политика): average — средневзвешенная, fifo — ФИФО,
+    -- retail — по цене продажи (розница: товар учитывается в ценах продажи, наценка отдельно).
+    cost_method varchar(10)  NOT NULL DEFAULT 'average' CHECK (cost_method IN ('average', 'fifo', 'retail')),
+    -- Метод «по цене продажи»: входит ли НДС в торговую наценку при расчёте среднего процента.
+    margin_includes_vat boolean NOT NULL DEFAULT false,
     deletion_mark boolean NOT NULL DEFAULT false
 );
 
@@ -96,8 +99,9 @@ CREATE INDEX catalog_counterparty_code ON catalog_counterparty (country, code);
 CREATE TABLE document (
     id          bigserial PRIMARY KEY,
     -- purchase — поступление от поставщика, sale — реализация покупателю (контрагент обязателен);
-    -- receipt — оприходование, issue — списание (без контрагента).
-    doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('purchase', 'sale', 'receipt', 'issue')),
+    -- receipt — оприходование, issue — списание (без контрагента);
+    -- revaluation — переоценка товаров в рознице (метод «по цене продажи», без контрагента).
+    doc_type    varchar(20) NOT NULL CHECK (doc_type IN ('purchase', 'sale', 'receipt', 'issue', 'revaluation')),
     number      varchar(30) NOT NULL,
     organization_id bigint  NOT NULL REFERENCES catalog_organization(id),
     counterparty_id bigint  REFERENCES catalog_counterparty(id),  -- поставщик / покупатель
@@ -130,7 +134,8 @@ CREATE TABLE document_line (
     product_id  bigint  NOT NULL REFERENCES catalog_product(id),
     quantity    numeric(15,3) NOT NULL CHECK (quantity > 0),
     -- Цена и суммы (в валюте документа); у списания пусто — себестоимость считает программа.
-    price       numeric(18,4) CHECK (price >= 0),
+    price       numeric(18,4) CHECK (price >= 0),  -- в переоценке — новая цена продажи
+    old_price   numeric(18,4) CHECK (old_price >= 0),  -- только в переоценке: старая цена продажи
     vat_rate_id bigint REFERENCES catalog_vat_rate(id),
     amount      numeric(15,2),  -- количество × цена (с НДС или без — как цены в документе)
     vat_amount  numeric(15,2),
@@ -151,8 +156,9 @@ CREATE TABLE reg_stock_movement (
     organization_id bigint NOT NULL REFERENCES catalog_organization(id),
     warehouse_id bigint    NOT NULL REFERENCES catalog_warehouse(id),
     product_id   bigint    NOT NULL REFERENCES catalog_product(id),
-    quantity     numeric(15,3) NOT NULL CHECK (quantity > 0),
-    -- Стоимость в основной валюте. Приход — из документа; расход — по средней себестоимости
+    -- 0 — только изменение стоимости без количества (переоценка в рознице).
+    quantity     numeric(15,3) NOT NULL CHECK (quantity >= 0),
+    -- Стоимость в основной валюте. У организаций «по цене продажи» — в ценах продажи (с НДС). Приход — из документа; расход — по средней себестоимости
     -- на момент документа (считает регистр, пересчитывает при изменениях задним числом).
     amount       numeric(15,2) NOT NULL DEFAULT 0,
     PRIMARY KEY (recorder_id, line_no)
@@ -161,6 +167,25 @@ CREATE INDEX reg_stock_movement_dims ON reg_stock_movement (organization_id, war
 -- Для отчётов «по складу и товару без организации» (итог по всем организациям).
 CREATE INDEX reg_stock_movement_wh_pr ON reg_stock_movement (warehouse_id, product_id, period);
 CREATE INDEX reg_stock_movement_period ON reg_stock_movement (period);
+
+-- Регистр «Торговая наценка» (метод «по цене продажи», аналог счёта 285 в Украине).
+-- По строке на строку документа организации-розницы: НДС и наценка в продажной стоимости товара.
+-- Продажная стоимость — в reg_stock_movement.amount той же строки; себестоимость = продажная − НДС − наценка.
+-- Приход и переоценка — из документа; расход — по среднему проценту наценки склада за месяц
+-- (считает регистр, пересчитывает при изменениях задним числом).
+CREATE TABLE reg_retail_movement (
+    recorder_id  bigint    NOT NULL REFERENCES document(id) ON DELETE CASCADE,
+    line_no      integer   NOT NULL,
+    period       date      NOT NULL,
+    kind         varchar(11) NOT NULL CHECK (kind IN ('receipt', 'expense', 'revaluation')),
+    organization_id bigint NOT NULL REFERENCES catalog_organization(id),
+    warehouse_id bigint    NOT NULL REFERENCES catalog_warehouse(id),
+    product_id   bigint    NOT NULL REFERENCES catalog_product(id),
+    vat          numeric(15,2) NOT NULL DEFAULT 0,
+    margin       numeric(15,2) NOT NULL DEFAULT 0,
+    PRIMARY KEY (recorder_id, line_no)
+);
+CREATE INDEX reg_retail_movement_dims ON reg_retail_movement (organization_id, warehouse_id, period);
 
 -- Итоги регистра по месяцам: приход и расход за месяц по организации, складу и товару.
 -- Обновляются в той же транзакции, что и движения. Позволяют получить остаток

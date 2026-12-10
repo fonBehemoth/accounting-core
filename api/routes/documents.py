@@ -6,15 +6,16 @@ from core import catalogs, currencies, vat
 from core import documents as docs
 from core import counterparties as cps
 from core import organizations as orgs
+from core import retail
 
 from ..deps import get_conn
-from ..schemas import Document, DocumentIn, DocumentListItem, DocumentUpdate, MoveIn
+from ..schemas import Document, DocumentIn, DocumentListItem, DocumentUpdate, MoveIn, RevaluationLine
 
 router = APIRouter(prefix="/documents", tags=["Документы"])
 
 
 def _lines(lines):
-    return [docs.Line(ln.product_id, ln.quantity, ln.price, ln.vat_rate_id) for ln in lines]
+    return [docs.Line(ln.product_id, ln.quantity, ln.price, ln.vat_rate_id, ln.old_price) for ln in lines]
 
 
 def _full(conn, doc_id: int) -> dict:
@@ -33,6 +34,16 @@ def _names(conn, doc: dict) -> dict:
         ln["product"] = names["product"][ln["product_id"]]
         ln["vat_rate"] = rates.get(ln["vat_rate_id"])
     return doc
+
+
+@router.get("/revaluation-lines", response_model=list[RevaluationLine])
+def revaluation_lines(organization_id: int, warehouse_id: int, on: date, conn=Depends(get_conn)):
+    """Строки переоценки по изменению цен продажи склада на дату (остаток на начало дня)."""
+    names = catalogs.names(conn)
+    rows = retail.revaluation_lines(conn, organization_id, warehouse_id, on)
+    for r in rows:
+        r["product"] = names["product"][r["product_id"]]
+    return rows
 
 
 @router.get("", response_model=list[DocumentListItem])

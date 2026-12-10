@@ -107,7 +107,7 @@ def list_organizations(conn) -> list[dict]:
     return conn.execute(_SELECT + " ORDER BY o.name").fetchall()
 
 
-_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.cost_method, o.deletion_mark, "
+_SELECT = ("SELECT o.id, o.name, o.prefix, o.vat_payer, o.cost_method, o.margin_includes_vat, o.deletion_mark, "
            "EXISTS (SELECT 1 FROM document d WHERE d.organization_id = o.id) AS has_documents "
            "FROM catalog_organization o")
 
@@ -136,7 +136,7 @@ def set_vat_payer(conn, organization_id: int, vat_payer: bool) -> None:
         raise OrganizationError(f"Организация {organization_id} не найдена")
 
 
-COST_METHODS = {"average": "Средневзвешенная", "fifo": "ФИФО"}
+COST_METHODS = {"average": "Средневзвешенная", "fifo": "ФИФО", "retail": "По цене продажи"}
 
 
 def set_cost_method(conn, organization_id: int, method: str) -> None:
@@ -151,10 +151,27 @@ def set_cost_method(conn, organization_id: int, method: str) -> None:
         org = get_organization(conn, organization_id)
         if org["cost_method"] == method:
             return
-        conn.execute("SELECT id FROM catalog_organization WHERE id = %s FOR UPDATE", (organization_id,))
-        if conn.execute("SELECT 1 FROM reg_stock_movement WHERE organization_id = %s LIMIT 1",
-                        (organization_id,)).fetchone():
-            raise OrganizationError(
-                f"У организации «{org['name']}» уже есть проведённые документы — метод себестоимости "
-                "изменить нельзя")
+        _check_no_movements(conn, org, "метод себестоимости")
         conn.execute("UPDATE catalog_organization SET cost_method = %s WHERE id = %s", (method, organization_id))
+
+
+def set_margin_includes_vat(conn, organization_id: int, value: bool) -> None:
+    """Метод «по цене продажи»: входит ли НДС в торговую наценку (учётная политика организации).
+
+    Как и метод, меняется только пока у организации нет проведённых документов.
+    """
+    with conn.transaction():
+        org = get_organization(conn, organization_id)
+        if org["margin_includes_vat"] == bool(value):
+            return
+        _check_no_movements(conn, org, "настройку «НДС в наценке»")
+        conn.execute("UPDATE catalog_organization SET margin_includes_vat = %s WHERE id = %s",
+                     (bool(value), organization_id))
+
+
+def _check_no_movements(conn, org: dict, what: str) -> None:
+    conn.execute("SELECT id FROM catalog_organization WHERE id = %s FOR UPDATE", (org["id"],))
+    if conn.execute("SELECT 1 FROM reg_stock_movement WHERE organization_id = %s LIMIT 1",
+                    (org["id"],)).fetchone():
+        raise OrganizationError(
+            f"У организации «{org['name']}» уже есть проведённые документы — {what} изменить нельзя")
